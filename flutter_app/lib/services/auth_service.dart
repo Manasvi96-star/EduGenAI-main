@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
 
 class AppUser {
   final String id;
@@ -156,7 +157,6 @@ class AuthService {
     if (user == null) throw Exception('Not signed in');
     if (user.email == null) throw Exception('No email associated with account');
 
-    // Re-authenticate first
     final credential = EmailAuthProvider.credential(
       email: user.email!,
       password: oldPassword,
@@ -187,8 +187,6 @@ class AuthService {
         final GoogleAuthProvider googleProvider = GoogleAuthProvider();
         googleProvider.addScope('email');
         googleProvider.addScope('profile');
-        // No 'select_account' prompt — lets the browser reuse the active
-        // Google session so users don't have to re-enter their password every time.
         userCredential = await _auth.signInWithPopup(googleProvider);
       } else {
         final GoogleSignInAccount? googleUser = await _mobileGoogleSignIn.signIn();
@@ -207,6 +205,12 @@ class AuthService {
 
       final isNew = await _saveUserToFirestore(user);
 
+      // Verify token with FastAPI backend
+      final idToken = await user.getIdToken();
+      if (idToken != null) {
+        await verifyTokenWithFastAPI(idToken);
+      }
+
       return AppUser(
         id: user.uid,
         email: user.email ?? '',
@@ -216,6 +220,60 @@ class AuthService {
       );
     } catch (e) {
       debugPrint('Google Sign-In Error: $e');
+      rethrow;
+    }
+  }
+
+  // ── Passwordless Email Authentication (Claude Style) ──
+
+  /// 1. Send Passwordless Magic Link to Email
+  Future<void> sendPasswordlessEmail(String email) async {
+    if (email.trim().isEmpty) {
+      throw Exception('Please enter your email address');
+    }
+
+    final actionCodeSettings = ActionCodeSettings(
+      url: 'https://edugenai.page.link/login', // Update with your Firebase Dynamic Link / Web domain
+      handleCodeInApp: true,
+      androidPackageName: 'com.example.edugenai',
+      androidInstallApp: true,
+      androidMinimumVersion: '12',
+    );
+
+    try {
+      await _auth.sendSignInLinkToEmail(
+        email: email.trim(),
+        actionCodeSettings: actionCodeSettings,
+      );
+    } catch (e) {
+      debugPrint('Error sending passwordless email link: $e');
+      rethrow;
+    }
+  }
+
+  /// 2. Complete Sign-In when clicking Link from Email
+  Future<AppUser?> signInWithEmailLink(String email, String emailLink) async {
+    try {
+      if (_auth.isSignInWithEmailLink(emailLink)) {
+        final userCredential = await _auth.signInWithEmailLink(
+          email: email,
+          emailLink: emailLink,
+        );
+
+        final user = userCredential.user;
+        if (user != null) {
+          final isNew = await _saveUserToFirestore(user);
+          return AppUser(
+            id: user.uid,
+            email: user.email ?? '',
+            name: user.displayName ?? user.email!.split('@')[0],
+            isNewUser: isNew,
+          );
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('Error signing in with email link: $e');
       rethrow;
     }
   }
@@ -245,6 +303,26 @@ class AuthService {
     return null;
   }
 
+  // ── Verify Firebase Token with FastAPI Backend ──
+  Future<bool> verifyTokenWithFastAPI(String idToken) async {
+    try {
+      // Use 'http://10.0.2.2:8000' for Android Emulator, or 'http://localhost:8000' for Web
+      const backendUrl = kIsWeb ? 'http://localhost:8000' : 'http://10.0.2.2:8000';
+
+      final response = await http.post(
+        Uri.parse('$backendUrl/api/auth/verify'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $idToken',
+        },
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('FastAPI Verification Error: $e');
+      return false;
+    }
+  }
+
   Future<void> signOut() async {
     if (!kIsWeb) {
       try {
@@ -271,7 +349,6 @@ class AuthService {
       'data': generationData,
     };
 
-    // Avoid exact duplicates
     _localHistory.removeWhere((item) => item['title'] == title && item['mode'] == mode);
     _localHistory.insert(0, newItem);
 
