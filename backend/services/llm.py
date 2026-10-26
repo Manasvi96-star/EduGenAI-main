@@ -19,6 +19,7 @@ import json
 import re
 import logging
 import asyncio
+import httpx
 
 from groq import Groq
 import google.generativeai as genai
@@ -38,10 +39,9 @@ _GROQ_MODELS = [
 
 # Active Google Gemini models
 _GEMINI_MODELS = [
-    "gemini-flash-latest",
+    "gemini-3-flash-preview",
     "gemini-3.5-flash",
-    "gemini-3.7-flash",
-    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
 ]
 
 
@@ -50,9 +50,11 @@ def _sync_groq_call(messages: list, max_tokens: int, temperature: float, is_json
     client = Groq(api_key=GROQ_API_KEY)
     last_err = None
     kwargs = {
-        "max_tokens": max_tokens,
+        "max_tokens": max(max_tokens, 4000),
         "temperature": temperature,
     }
+    if is_json:
+        kwargs["response_format"] = {"type": "json_object"}
 
     for model in _GROQ_MODELS:
         try:
@@ -88,7 +90,7 @@ def _sync_groq_call(messages: list, max_tokens: int, temperature: float, is_json
 
 async def _call_groq(
     messages: list,
-    max_tokens: int = 3000,
+    max_tokens: int = 4000,
     temperature: float = 0.4,
     is_json: bool = True,
 ) -> str:
@@ -97,28 +99,43 @@ async def _call_groq(
 
 
 async def _call_gemini(system_prompt: str, user_prompt: str, is_json: bool = True) -> str:
-    """Call Google Gemini 3.6 Flash with structured JSON or free text output."""
+    """Call Google Gemini via REST API with timeout (avoids gRPC hang on Windows)."""
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY not configured.")
 
-    genai.configure(api_key=GEMINI_API_KEY)
     last_err = None
-
-    gen_config = {"temperature": 0.4}
-    if is_json:
-        gen_config["response_mime_type"] = "application/json"
-
     for model_name in _GEMINI_MODELS:
         try:
-            model = genai.GenerativeModel(
-                model_name=model_name,
-                system_instruction=system_prompt if system_prompt else None,
-                generation_config=gen_config,
-            )
-            res = await asyncio.to_thread(model.generate_content, user_prompt)
-            if res and res.text:
-                logger.info("✨ Google Gemini model used successfully: %s", model_name)
-                return res.text.strip()
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            full_prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
+            body = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": full_prompt}],
+                    }
+                ],
+                "generationConfig": {
+                    "temperature": 0.4,
+                },
+            }
+            if is_json:
+                body["generationConfig"]["responseMimeType"] = "application/json"
+
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                res = await client.post(url, json=body)
+                if res.status_code == 200:
+                    data = res.json()
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts", [])
+                        if parts and "text" in parts[0]:
+                            text = parts[0]["text"].strip()
+                            logger.info("✨ Google Gemini model used successfully via REST: %s", model_name)
+                            return text
+                else:
+                    logger.warning("Gemini model %s returned %s: %s", model_name, res.status_code, res.text[:120])
+                    last_err = f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
             logger.warning("Gemini model %s failed: %s. Trying next...", model_name, str(e)[:120])
             last_err = e
