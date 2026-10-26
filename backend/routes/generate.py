@@ -108,10 +108,32 @@ async def full_pipeline(
         input_type = "text"
     elif file:
         file_bytes, input_type = await handle_uploaded_file(file)
-        
+
         if input_type == "image_ocr":
             result = await extract_text_from_image(file_bytes)
-            content = result["text"]
+            raw_ocr = result["text"].strip()
+
+            # If OCR extracted very little text (diagram labels, sparse text),
+            # use the filename as primary topic context to prevent wrong content.
+            filename_stem = ""
+            if file.filename:
+                import os as _os
+                filename_stem = _os.path.splitext(file.filename)[0]
+                # Replace underscores/hyphens with spaces, capitalise
+                filename_stem = filename_stem.replace("_", " ").replace("-", " ").strip()
+
+            if len(raw_ocr.split()) < 20 and filename_stem:
+                # Very sparse OCR — treat filename as the main topic,
+                # and append whatever OCR labels were found as supporting keywords.
+                logger.info(
+                    f"Sparse OCR ({len(raw_ocr.split())} words). "
+                    f"Using filename hint: '{filename_stem}'"
+                )
+                content = filename_stem
+                if raw_ocr:
+                    content += f". Key labels found: {raw_ocr}"
+            else:
+                content = raw_ocr
         elif input_type == "pdf":
             result = await extract_text_from_pdf(file_bytes)
             content = result["text"]
