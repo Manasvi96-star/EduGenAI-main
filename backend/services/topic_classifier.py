@@ -190,11 +190,24 @@ def classify_topic(topic: str) -> dict:
             "equation": None,
         }
 
-    # ── Physics / Mathematics ──
+    # ── Physics / Mechanics / Motion ──
     if _has_keyword(text, (
-        "newton", "force", "momentum", "velocity", "acceleration", "quantum",
-        "relativity", "wave", "electricity", "circuit", "thermodynamics",
-        "optics", "gravity", "friction", "physics", "mathematics", "calculus", "algebra",
+        "newton", "inertia", "force", "momentum", "velocity", "acceleration", "friction",
+        "mechanics", "motion", "gravity", "kinematics", "dynamics", "action reaction",
+        "law of motion", "laws of motion",
+    )):
+        return {
+            "category": "ANIMATED",
+            "motion": "physics",
+            "animation_style": "Physics & Mechanics Dynamic Animation",
+            "use_images": False,
+            "equation": "F = m * a  (Newton's Second Law)",
+        }
+
+    # ── Physics / General / Mathematics ──
+    if _has_keyword(text, (
+        "quantum", "relativity", "wave", "electricity", "circuit", "thermodynamics",
+        "optics", "physics", "mathematics", "calculus", "algebra",
     )):
         return {
             "category": "ANIMATED",
@@ -286,57 +299,79 @@ def get_scene_motion(scene: dict, topic_category: str, topic_motion: str, scene_
         cycle = ["blockchain_network", "blockchain_blocks", "blockchain_mining", "blockchain_smart_contracts"]
         return cycle[scene_idx % len(cycle)]
 
+    # ── Physics / Newton's Laws Stage Routing ──
+    if topic_motion in ("physics", "newton", "force", "momentum", "mechanics") or any(k in text for k in ("newton", "inertia", "velocity", "acceleration", "force")):
+        cycle = [
+            "physics_inertia",
+            "physics_inertia",
+            "physics_force_acceleration",
+            "physics_action_reaction",
+            "physics_force_acceleration",
+            "physics_action_reaction",
+        ]
+        if any(k in text for k in ("third law", "action", "reaction", "rocket", "recoil")):
+            return "physics_action_reaction"
+        if any(k in text for k in ("second law", "f=ma", "f = m", "acceleration")):
+            return "physics_force_acceleration"
+        if any(k in text for k in ("first law", "inertia")):
+            return "physics_inertia"
+        return cycle[scene_idx % len(cycle)]
+
     # ── Biology / Photosynthesis Stage Routing ──
     if topic_motion in ("photosynthesis", "photo_sunlight", "botany", "plant"):
-        # The CORRECT pedagogical order of photosynthesis for video scenes:
-        #   Scene 1 → Sunlight / Introduction
-        #   Scene 2 → Water absorption through roots
-        #   Scene 3 → CO2 intake through stomata
-        #   Scene 4 → Inside the chloroplast (chemical conversion)
-        #   Scene 5 → Oxygen release + glucose output
-        #   Scene 6+ → Chemical equation / summary
+        # The pedagogical order of photosynthesis for animated video scenes:
+        #   Scene 1 → Sunlight / Photons Absorption
+        #   Scene 2 → Roots absorbing Water (H2O) & Xylem transport
+        #   Scene 3 → Stomata pore opening & CO2 gas intake
+        #   Scene 4 → Chloroplast thylakoids converting energy
+        #   Scene 5 → Oxygen (O2) release & Glucose (C6H12O6) storage
+        #   Final   → Chemical equation / summary
 
-        # Priority 1: Force first scene to ALWAYS be sunlight (introduction)
+        # Scene 0: Always the Sunlight hook
         if scene_idx == 0:
             return "plant_sunlight"
 
-        # Priority 2: Last scene or "equation/summary" scene → equation overlay
-        if scene_idx >= total_scenes - 1 or any(k in text for k in (
-            "equation", "summary", "overall", "formula", "chemical formula",
-            "chemical reaction", "reaction formula", "conclusion", "recap",
-        )):
+        # Final scene or explicit equation/summary scene
+        if scene_idx >= total_scenes - 1 and total_scenes >= 4:
             return "photo_equation"
 
-        # Priority 3: Keyword routing for middle scenes
-        # Roots / Water — scene 2
-        if any(k in text for k in ("root", "roots", "water", "h2o", "soil", "xylem",
-                                    "drink", "absorb water", "ground", "stem")):
+        if any(k in text for k in ("equation", "summary", "formula", "chemical formula", "chemical reaction", "reaction formula", "recap")):
+            return "photo_equation"
+
+        # Middle scene routing by specific concept keywords
+        if any(k in text for k in ("root", "roots", "water", "h2o", "soil", "xylem", "absorb water", "ground", "stem")):
             return "photo_roots"
-        # Stomata / CO2 intake — scene 3
-        if any(k in text for k in ("stomata", "stoma", "pore", "pores", "underside",
-                                    "guard cell", "co2", "carbon", "dioxide", "intake", "air")):
+
+        if any(k in text for k in ("stomata", "stoma", "pore", "pores", "underside", "guard cell", "co2", "carbon dioxide", "intake")):
             return "photo_stomata"
-        # Chloroplast / internal chemistry — scene 4
-        if any(k in text for k in ("chloroplast", "chlorophyll", "thylakoid", "grana",
-                                    "calvin", "chemical conversion", "inside the leaf", "green")):
+
+        if any(k in text for k in ("chloroplast", "chlorophyll", "thylakoid", "grana", "calvin", "chemical conversion", "inside the leaf")):
             return "photo_chloroplast"
-        # Oxygen / Glucose output — scene 5
-        if any(k in text for k in ("oxygen", "glucose", "sugar", "o2", "c6h12o6",
-                                    "release", "emit", "stored", "produce oxygen", "output")):
+
+        if any(k in text for k in ("oxygen", "glucose", "sugar", "o2", "c6h12o6", "release", "emit", "stored", "produce oxygen", "output")):
             return "photo_oxygen"
-        # Sunlight keywords in any middle scene
-        if any(k in text for k in ("sun", "sunlight", "photon", "photons", "solar",
-                                    "light energy", "solar energy", "absorb sunlight", "light")):
+
+        if any(k in text for k in ("sunlight", "photon", "photons", "solar energy", "absorb sunlight")):
             return "plant_sunlight"
 
-        # Priority 4: Index-based strict cycle (ensures no two adjacent scenes look the same)
-        cycle = ["plant_sunlight", "photo_roots", "photo_stomata",
-                 "photo_chloroplast", "photo_oxygen", "photo_equation"]
+        # Priority 4: Index-based strict cycle ensures no two adjacent scenes look the same
+        cycle = ["plant_sunlight", "photo_roots", "photo_stomata", "photo_chloroplast", "photo_oxygen", "photo_equation"]
         return cycle[scene_idx % len(cycle)]
 
-    # ── DNA / Genetics ──
-    if any(k in text for k in ("dna", "gene", "chromosome", "cell", "mitosis")):
-        return "dna"
+    # ── DNA Replication Stage Routing ──
+    if topic_motion == "dna" or any(k in text for k in ("dna", "gene", "chromosome", "replication", "polymerase", "helicase")):
+        cycle = ["dna_helix", "dna_unwind", "dna_primers", "dna_polymerase", "dna_fork", "dna_daughters"]
+        if any(k in text for k in ("unwind", "helicase", "unzip", "origin", "fork")) and "okazaki" not in text:
+            return "dna_unwind"
+        if any(k in text for k in ("primer", "primase", "rna primer")):
+            return "dna_primers"
+        if any(k in text for k in ("polymerase", "nucleotide", "base pair", "complementary")):
+            return "dna_polymerase"
+        if any(k in text for k in ("okazaki", "lagging", "leading")):
+            return "dna_fork"
+        if any(k in text for k in ("daughter", "semi-conservative", "two copies", "identical")):
+            return "dna_daughters"
+        return cycle[scene_idx % len(cycle)]
 
     # ── Astronomy / Space ──
     if any(k in text for k in ("space", "planet", "orbit", "galaxy", "star", "moon", "solar")):

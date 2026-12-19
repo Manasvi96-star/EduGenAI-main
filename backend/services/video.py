@@ -33,9 +33,12 @@ import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
 
-from config import VIDEO_DIR, BASE_DIR
+from config import VIDEO_DIR, BASE_DIR, VIDEO_PROVIDER, POLLINATIONS_API_KEY
 from services.visual_animation import render_educational_scene
 from services.topic_classifier import classify_topic, get_scene_motion
+from services.veo_service import generate_veo_scene_video
+from services.pollinations_service import generate_pollinations_scene_image
+from services.pexels_video import fetch_scene_real_video
 
 logger = logging.getLogger(__name__)
 
@@ -924,13 +927,67 @@ def _create_fallback_image(scene: dict, topic: str) -> str:
     return str(fallback_path)
 
 
-async def _get_scene_image(scene: dict, topic: str) -> Optional[str]:
-    """Fetch an authentic Wikipedia / Wikimedia / Pexels image for the scene."""
+async def _get_scene_image(
+    scene: dict,
+    topic: str,
+    used_urls: Optional[set[str]] = None,
+    used_paths: Optional[set[str]] = None,
+    scene_idx: int = 0,
+    total_scenes: int = 6,
+) -> Optional[str]:
+    """Fetch an authentic Wikipedia / Wikimedia / Pexels image for the scene with zero cross-scene repetition."""
     from services.image_fetcher import fetch_background_image
 
     queries = []
+    topic_lower = topic.lower()
 
-    # 1. Collect keywords from scene image_keywords
+    # 1. Topic-specific pedagogical sub-topics for historical figures and dynasties
+    # Ensures King intro gets portrait, kingdom scene gets map, fort scene gets fort, warfare gets weapons, etc.
+    if any(k in topic_lower for k in ("shivaji", "maratha")):
+        shivaji_cycle = [
+            "Chhatrapati Shivaji Maharaj portrait painting",
+            "Maratha Empire map Swarajya",
+            "Raigad Fort Maharashtra",
+            "Maratha Navy Sindhudurg Fort warship",
+            "Shivaji Rajmudra royal seal Hon coin",
+            "Shivaji Maharaj bronze statue Raigad memorial",
+        ]
+        queries.append(shivaji_cycle[scene_idx % len(shivaji_cycle)])
+
+    elif any(k in topic_lower for k in ("tipu", "mysore")):
+        tipu_cycle = [
+            "Tipu Sultan portrait painting",
+            "Kingdom of Mysore map 18th century",
+            "Srirangapatna Fort Mysore",
+            "Mysorean rockets Tipu Sultan artillery",
+            "Tipu Sultan tiger throne palace",
+            "Tipu Sultan Gumbaz tomb memorial",
+        ]
+        queries.append(tipu_cycle[scene_idx % len(tipu_cycle)])
+
+    elif any(k in topic_lower for k in ("ashoka", "maurya")):
+        ashoka_cycle = [
+            "Emperor Ashoka portrait Maurya",
+            "Maurya Empire map ancient India",
+            "Kalinga War Ashoka edicts",
+            "Lion Capital of Ashoka Sarnath",
+            "Sanchi Stupa Ashoka Buddhist architecture",
+            "Ashoka Chakra monument legacy",
+        ]
+        queries.append(ashoka_cycle[scene_idx % len(ashoka_cycle)])
+
+    elif any(k in topic_lower for k in ("mughal", "akbar", "babur", "shah jahan")):
+        mughal_cycle = [
+            f"{topic} emperor portrait",
+            "Mughal Empire map historical",
+            "Fatehpur Sikri Agra Red Fort",
+            "Mughal architecture monument",
+            "Mughal administration coins court",
+            "Mughal tomb heritage memorial",
+        ]
+        queries.append(mughal_cycle[scene_idx % len(mughal_cycle)])
+
+    # 2. Collect keywords from scene image_keywords
     raw_kws = scene.get("image_keywords", [])
     if isinstance(raw_kws, list):
         for kw in raw_kws:
@@ -938,7 +995,7 @@ async def _get_scene_image(scene: dict, topic: str) -> Optional[str]:
             if len(kw_s) >= 2 and not kw_s.lower().startswith("error"):
                 queries.append(kw_s)
 
-    # 2. Extract keywords from visual_description
+    # 3. Extract keywords from visual_description
     vis_desc = str(scene.get("visual_description") or "").strip()
     vis_clean = re.sub(r"[^\w\s\-]", " ", vis_desc, flags=re.UNICODE).strip()
     if vis_clean and len(vis_clean) >= 3 and not vis_clean.lower().startswith("error"):
@@ -946,7 +1003,7 @@ async def _get_scene_image(scene: dict, topic: str) -> Optional[str]:
         if words:
             queries.append(" ".join(words[:4]))
 
-    # 3. Clean topic (preserve Kannada, Devanagari, etc.)
+    # 4. Clean topic (preserve Kannada, Devanagari, etc.)
     topic_clean = re.sub(r"[^\w\s\-]", " ", str(topic or ""), flags=re.UNICODE).strip()
     if len(topic_clean) >= 2 and not topic_clean.lower().startswith("error"):
         queries.append(topic_clean)
@@ -962,11 +1019,15 @@ async def _get_scene_image(scene: dict, topic: str) -> Optional[str]:
         clean_queries = ["historical fort architecture"]
 
     try:
-        for q in clean_queries[:3]:
-            path = await fetch_background_image(q)
+        for q in clean_queries[:4]:
+            path = await fetch_background_image(q, used_urls=used_urls)
             if path and os.path.exists(str(path)):
-                logger.info("✅ Scene image resolved: %s -> %s", q, path)
-                return str(path)
+                path_str = str(path)
+                if used_paths is None or path_str not in used_paths:
+                    if used_paths is not None:
+                        used_paths.add(path_str)
+                    logger.info("✅ Scene %d image resolved: %s -> %s", scene_idx + 1, q, path_str)
+                    return path_str
     except Exception as exc:
         logger.warning("Image fetch skipped (%s): %s", type(exc).__name__, exc)
 
@@ -1054,6 +1115,10 @@ async def _render_sadtalker_one(
     Avatar is generated for the first/last scene by default, or any scene
     with avatar=true. This keeps rendering time practical.
     """
+    # SadTalker on CPU takes several minutes per scene. Skip unless enabled.
+    if os.getenv("ENABLE_SADTALKER", "false").lower() not in ("1", "true", "yes"):
+        return None
+
     audio = scene.get("audio_path")
     if not audio or not os.path.exists(str(audio)):
         return None
@@ -1167,26 +1232,53 @@ def _mux_scene_audio(
     output_path: str,
     duration: float,
 ) -> None:
+    """
+    Mux TTS audio onto the scene video, normalizing to a fixed 25fps/H.264 so
+    that all scene files have consistent timebase before concat.
+
+    Re-encodes video to H.264 (25fps, 854x480) + AAC audio so every scene clip
+    has uniform codec/timebase — required for seamless concat without gaps.
+    """
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error",
         "-i", video_path,
     ]
+
+    video_filters = "fps=25,scale=854:480:force_original_aspect_ratio=increase,crop=854:480,setsar=1"
 
     if audio_path and os.path.exists(str(audio_path)):
         cmd += [
             "-i", str(audio_path),
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-c:v", "copy",
+            "-vf", video_filters,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-b:a", "128k",
-            "-shortest",
+            # Pad audio with silence if shorter than video, or trim if longer
+            "-af", f"apad=pad_dur={duration},atrim=0:{duration}",
+            "-t", str(duration),
         ]
     else:
-        cmd += ["-map", "0:v:0", "-c:v", "copy", "-an"]
+        # Generate silent audio so concat always has an audio stream
+        cmd += [
+            "-f", "lavfi", "-i", f"anullsrc=r=24000:cl=mono",
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-vf", video_filters,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-t", str(duration),
+        ]
 
     cmd += [
-        "-t", str(duration),
         "-movflags", "+faststart",
         output_path,
     ]
@@ -1283,8 +1375,7 @@ def _write_scene_srt(scenes: list[dict], path: str) -> None:
                     scene.get("duration_seconds", 8),
                 )
             )
-            # Minimum 10s per scene -> 6 scenes = 60s+ guaranteed
-            duration = max(10.0, duration)
+            duration = max(6.0, min(duration, 12.0))
 
             words = text.split()
             chunks = [
@@ -1312,7 +1403,13 @@ def _burn_final_subtitles(
     video_path: str,
     srt_path: str,
     output_path: str,
+    lang_code: str = "en",
 ) -> None:
+    """
+    Burn SRT subtitles directly onto the video frames.
+    Uses subtitles= filter with clean font styling.
+    Audio is re-encoded to AAC to avoid stream copy issues.
+    """
     safe = (
         os.path.abspath(srt_path)
         .replace("\\", "/")
@@ -1320,13 +1417,19 @@ def _burn_final_subtitles(
         .replace("'", r"\'")
     )
 
+    # Use Nirmala UI for Indian scripts (Kannada, Devanagari, Tamil, etc.)
+    font_name = "Nirmala UI" if (lang_code or "").lower() in (
+        "kn", "kannada", "hi", "mr", "ta", "te", "ml", "bn", "gu", "pa"
+    ) else "Arial"
+
     vf = (
         f"subtitles='{safe}':force_style="
-        "'FontName=Arial,FontSize=20,"
+        f"'FontName={font_name},FontSize=22,"
         "PrimaryColour=&H00FFFFFF,"
         "OutlineColour=&H00000000,"
-        "BackColour=&H90000000,"
-        "BorderStyle=3,Outline=1,Shadow=0,MarginV=46'"
+        "BackColour=&H80000000,"
+        "BorderStyle=3,Outline=2,Shadow=0,"
+        "Alignment=2,MarginV=20'"
     )
 
     subprocess.run(
@@ -1339,7 +1442,8 @@ def _burn_final_subtitles(
             "-crf", "22",
             "-threads", "0",
             "-pix_fmt", "yuv420p",
-            "-c:a", "copy",
+            "-c:a", "aac",
+            "-b:a", "128k",
             "-movflags", "+faststart",
             output_path,
         ],
@@ -1352,6 +1456,11 @@ def _concat_hybrid_scene_files(
     paths: list[str],
     output: str,
 ) -> None:
+    """
+    Concatenate all scene files into final video.
+    Uses -c copy since all scenes are already normalized to H.264/25fps/AAC
+    by _mux_scene_audio. This ensures no gaps or timestamp discontinuities.
+    """
     if not paths:
         raise RuntimeError("No video scenes were generated.")
 
@@ -1463,6 +1572,8 @@ async def generate_video(
 
     # Parallel scene rendering concurrency
     _encode_semaphore = asyncio.Semaphore(max(4, os.cpu_count() or 4))
+    used_image_urls: set[str] = set()
+    used_image_paths: set[str] = set()
 
     try:
         total = len(scene_list)
@@ -1474,8 +1585,7 @@ async def generate_video(
                     scene.get("duration_seconds", 8),
                 )
             )
-            # Minimum 10s per scene -> 6 scenes = 60s+ guaranteed
-            duration = max(10.0, duration)
+            duration = max(6.0, min(duration, 12.0))
 
             visual_type = _scene_type(scene)
 
@@ -1502,50 +1612,79 @@ async def generate_video(
                 duration,
             )
 
-            # 1. Manim when the storyboard explicitly requests it.
-            manim_path = None
-            if visual_type in {
-                "manim",
-                "image+manim",
-            }:
-                manim_path = await _render_manim_one(
-                    scene,
-                    idx,
-                )
+            # 1. Check if AI video provider (e.g. Gemini Veo) is enabled
+            ai_clip_path = None
+            if VIDEO_PROVIDER in ("veo", "gemini_veo", "gemini"):
+                scene_prompt = scene.get("prompt") or scene.get("narration") or scene.get("title") or topic
+                try:
+                    ai_clip_path = await generate_veo_scene_video(scene_prompt)
+                except Exception as veo_err:
+                    logger.warning("Veo generation call failed for scene %d: %s", idx + 1, veo_err)
 
-            if manim_path:
-                shutil.copy2(
-                    manim_path,
-                    raw,
-                )
+            if ai_clip_path and os.path.exists(ai_clip_path):
+                shutil.copy2(ai_clip_path, raw)
+            # 2. Manim when the storyboard explicitly requests it.
             else:
-                # 2. Render based on topic category
-                motion = get_scene_motion(scene, topic_category, topic_motion, scene_idx=idx, total_scenes=total)
-
-                # ANIMATED topics → pure animation, no unrelated background photo
-                # DOCUMENTARY topics → authentic photo + documentary slide
-                if topic_category == "DOCUMENTARY":
-                    image_path = await _get_scene_image(scene, topic)
+                manim_path = None
+                if visual_type in {"manim", "image+manim"}:
+                    manim_path = await _render_manim_one(scene, idx)
+                if manim_path:
+                    shutil.copy2(manim_path, raw)
                 else:
-                    image_path = None
+                    lang = lang_code or str(scenes.get("language", scenes.get("lang_code", scenes.get("lang", "en"))))
+                    motion = get_scene_motion(scene, topic_category, topic_motion, scene_idx=idx, total_scenes=total)
 
-                eq = scene.get("equation") or (topic_equation if motion in ("photo_equation", "equation") else None)
-                lang = lang_code or str(scenes.get("language", scenes.get("lang_code", scenes.get("lang", "en"))))
+                    # 1. Real HD Motion Video Clips (Multi-Clip B-roll cuts for lifelike realism)
+                    # Provides actual live camera footage (water, plants, mechanics, space, lab, tech, etc.)
+                    real_video_path = None
+                    if topic_category != "DOCUMENTARY":
+                        try:
+                            real_video_path = await fetch_scene_real_video(
+                                scene=scene,
+                                topic=topic,
+                                duration=duration,
+                                output_path=raw,
+                                lang_code=lang,
+                            )
+                        except Exception as real_err:
+                            logger.warning("Real video clip fetch failed for scene %d: %s", idx + 1, real_err)
 
-                # Render scene in thread pool for multi-core parallel rendering
-                await asyncio.to_thread(
-                    render_educational_scene,
-                    image_path=image_path,
-                    output_path=raw,
-                    duration=duration,
-                    motion=motion,
-                    zoom_start=1.0,
-                    zoom_end=1.07,
-                    equation=eq,
-                    title=scene.get("title"),
-                    narration=scene.get("narration"),
-                    lang_code=lang,
-                )
+                    if real_video_path and os.path.exists(raw) and os.path.getsize(raw) > 50000:
+                        logger.info("🎬 Using real motion video clip for Scene %d", idx + 1)
+                    else:
+                        # 2. Authentic archival image / scientific mechanism fallback
+                        image_path = None
+
+                        if topic_category == "DOCUMENTARY":
+                            image_path = await _get_scene_image(
+                                scene,
+                                topic,
+                                used_urls=used_image_urls,
+                                used_paths=used_image_paths,
+                                scene_idx=idx,
+                                total_scenes=total,
+                            )
+                        else:
+                            try:
+                                image_path = await generate_pollinations_scene_image(scene, topic, idx)
+                            except Exception:
+                                pass
+
+                        eq = scene.get("equation") or (topic_equation if motion in ("photo_equation", "equation") else None)
+
+                        await asyncio.to_thread(
+                            render_educational_scene,
+                            image_path=image_path,
+                            output_path=raw,
+                            duration=duration,
+                            motion=motion,
+                            zoom_start=1.0,
+                            zoom_end=1.07,
+                            equation=eq,
+                            title=scene.get("title"),
+                            narration=scene.get("narration"),
+                            lang_code=lang,
+                        )
 
             # 3. TTS audio muxing in parallel
             audio_path = scene.get("audio_path")
@@ -1636,6 +1775,7 @@ async def generate_video(
                 str(output_path),
                 srt_path,
                 subtitled,
+                lang_code=lang_code,
             )
 
             os.replace(

@@ -98,26 +98,12 @@ async def detect_emotion(text: str) -> dict:
 
 
 async def detect_scene_emotions(scenes: dict) -> dict:
-    """
-    Detect emotions for all scenes and update scene data.
+    """Keep LLM-assigned scene emotions.
 
-    Args:
-        scenes: Scene data dict from LLM
-
-    Returns:
-        Scene data with AI-detected emotions
+    Loading DistilBERT here often stalls the pipeline for minutes (model
+    download + CPU inference), so we skip it during video generation.
     """
     for scene in scenes.get("scenes", []):
-        narration = scene.get("narration", "")
-        if narration:
-            emotion_result = await detect_emotion(narration)
-            scene["detected_emotion"] = emotion_result["primary_emotion"]
-            scene["emotion_confidence"] = emotion_result["confidence"]
-            scene["emotion_scores"] = emotion_result["all_emotions"]
-
-            # Use AI-detected emotion if LLM didn't provide one
-            if not scene.get("emotion"):
-                scene["emotion"] = emotion_result["primary_emotion"]
-
-    logger.info(f"Detected emotions for {len(scenes.get('scenes', []))} scenes")
+        scene.setdefault("emotion", "curious")
+        scene.setdefault("detected_emotion", scene.get("emotion", "curious"))
     return scenes

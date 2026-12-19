@@ -77,16 +77,59 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _pickFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['pdf', 'docx', 'pptx', 'txt', 'png', 'jpg', 'jpeg'],
-      withData: true,
-    );
-    if (result != null && result.files.isNotEmpty) {
-      setState(() {
-        _attachedFileName = result.files.single.name;
-        _attachedFileBytes = result.files.single.bytes;
-      });
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: [
+          'pdf', 'docx', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'bmp', 'webp',
+          'mp3', 'wav', 'm4a', 'ogg'
+        ],
+        withData: true,
+      );
+      if (result != null && result.files.isNotEmpty) {
+        final file = result.files.single;
+        if (file.bytes != null && file.bytes!.isNotEmpty) {
+          setState(() {
+            _attachedFileName = file.name;
+            _attachedFileBytes = file.bytes;
+          });
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Row(
+                  children: [
+                    const Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('Attached: ${file.name}')),
+                  ],
+                ),
+                backgroundColor: const Color(0xFF2D6A4F),
+                duration: const Duration(seconds: 3),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        } else {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('File data could not be read. Please try selecting again.'),
+                backgroundColor: Colors.orangeAccent,
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Error picking file: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not open file picker: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
     }
   }
 
@@ -483,10 +526,13 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildFeatureTile(
                 icon: Icons.music_note_outlined,
                 title: 'Audio',
-                subtitle: 'Generate podcasts and audio tracks',
+                subtitle: 'Upload lecture audio or voice notes (Whisper)',
                 textColor: textColor,
                 subTextColor: subTextColor,
-                onTap: () => Navigator.pop(context),
+                onTap: () {
+                  Navigator.pop(context);
+                  _pickFile();
+                },
               ),
             ],
           ),
@@ -648,7 +694,34 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: isDark ? const Color(0xFFA0A6C0) : AppColors.inkSoft,
                           ),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 16),
+
+                        // Center Upload File Button
+                        OutlinedButton.icon(
+                          onPressed: _pickFile,
+                          icon: const Icon(Icons.cloud_upload_outlined, size: 20, color: Color(0xFFD97706)),
+                          label: Text(
+                            'Click to Upload PDF, Document, or Image',
+                            style: TextStyle(
+                              fontFamily: 'Roboto',
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white : AppColors.ink,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                            side: BorderSide(
+                              color: const Color(0xFFD97706).withValues(alpha: 0.6),
+                              width: 1.5,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            backgroundColor: isDark ? const Color(0xFF222222) : const Color(0xFFFFFBEB),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
 
                         // Quick suggestion pills
                         Wrap(
@@ -695,27 +768,54 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       if (_attachedFileName != null)
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 2),
                           child: Row(
                             children: [
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                                 decoration: BoxDecoration(
-                                  color: isDark ? Colors.white10 : const Color(0xFFEFEBE0),
-                                  borderRadius: BorderRadius.circular(12),
+                                  color: isDark ? const Color(0xFF1E3A2B) : const Color(0xFFE8F5E9),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(0xFF2D6A4F).withValues(alpha: 0.5),
+                                    width: 1,
+                                  ),
                                 ),
                                 child: Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.attach_file, size: 14),
-                                    const SizedBox(width: 4),
-                                    Text(_attachedFileName!, style: const TextStyle(fontSize: 12)),
-                                    const SizedBox(width: 4),
-                                    GestureDetector(
-                                      onTap: () => setState(() {
-                                        _attachedFileName = null;
-                                        _attachedFileBytes = null;
-                                      }),
-                                      child: const Icon(Icons.close, size: 14),
+                                    const Icon(Icons.description_rounded, size: 16, color: Color(0xFF2D6A4F)),
+                                    const SizedBox(width: 6),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 240),
+                                      child: Text(
+                                        _attachedFileName!,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: 'Roboto',
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: isDark ? Colors.white : const Color(0xFF1B5E20),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Tooltip(
+                                      message: 'Remove attached file',
+                                      child: InkWell(
+                                        onTap: () => setState(() {
+                                          _attachedFileName = null;
+                                          _attachedFileBytes = null;
+                                        }),
+                                        child: Container(
+                                          padding: const EdgeInsets.all(2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.redAccent.withValues(alpha: 0.15),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(Icons.close_rounded, size: 14, color: Colors.redAccent),
+                                        ),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -736,10 +836,25 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: isDark ? Colors.white : const Color(0xFF1E1E1E),
                           ),
                           decoration: InputDecoration(
-                            hintText: 'Ask EduGenAI or enter topic...',
+                            hintText: _attachedFileName != null
+                                ? 'Add instructions or press Send to generate...'
+                                : 'Ask EduGenAI or enter topic / upload file...',
                             hintStyle: TextStyle(
                               fontFamily: 'Roboto',
                               color: isDark ? Colors.white38 : const Color(0xFF9E9E9E),
+                            ),
+                            suffixIcon: Tooltip(
+                              message: 'Attach file (PDF, DOCX, Image, Audio)',
+                              child: IconButton(
+                                icon: Icon(
+                                  Icons.attach_file_rounded,
+                                  color: _attachedFileName != null
+                                      ? const Color(0xFF2D6A4F)
+                                      : (isDark ? Colors.white60 : const Color(0xFF666666)),
+                                  size: 22,
+                                ),
+                                onPressed: _pickFile,
+                              ),
                             ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
@@ -753,14 +868,32 @@ class _HomeScreenState extends State<HomeScreen> {
                         padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                         child: Row(
                           children: [
-                            // (+) Attachment icon
-                            IconButton(
-                              icon: Icon(
-                                Icons.add_circle_outline_rounded,
-                                size: 26,
-                                color: isDark ? Colors.white70 : const Color(0xFF444444),
+                            // Direct Attach File Icon Button
+                            Tooltip(
+                              message: 'Attach file (PDF, DOCX, Image, Audio)',
+                              child: IconButton(
+                                icon: Icon(
+                                  Icons.attach_file_rounded,
+                                  size: 24,
+                                  color: _attachedFileName != null
+                                      ? const Color(0xFF2D6A4F)
+                                      : (isDark ? Colors.white70 : const Color(0xFF444444)),
+                                ),
+                                onPressed: _pickFile,
                               ),
-                              onPressed: () => _showAttachmentSheet(isDark),
+                            ),
+
+                            // (+) Additional Options
+                            Tooltip(
+                              message: 'More options',
+                              child: IconButton(
+                                icon: Icon(
+                                  Icons.add_circle_outline_rounded,
+                                  size: 24,
+                                  color: isDark ? Colors.white70 : const Color(0xFF444444),
+                                ),
+                                onPressed: () => _showAttachmentSheet(isDark),
+                              ),
                             ),
 
                             // ── Level Selector Chip ──

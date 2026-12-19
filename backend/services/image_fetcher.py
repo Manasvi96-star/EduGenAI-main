@@ -249,6 +249,7 @@ def _download_image(
 
 def _search_pexels(
     query: str,
+    used_urls: set[str] | None = None,
 ) -> str | None:
 
     if not PEXELS_API_KEY:
@@ -280,7 +281,7 @@ def _search_pexels(
         if not photos:
             return None
 
-        # Prefer landscape educational images.
+        # Prefer landscape educational images not already used in previous scenes
         for photo in photos:
             sources = photo.get(
                 "src",
@@ -293,7 +294,9 @@ def _search_pexels(
                 or sources.get("original")
             )
 
-            if image_url:
+            if image_url and (used_urls is None or image_url not in used_urls):
+                if used_urls is not None:
+                    used_urls.add(image_url)
                 return image_url
 
         return None
@@ -313,6 +316,7 @@ def _search_pexels(
 
 def _search_pixabay(
     query: str,
+    used_urls: set[str] | None = None,
 ) -> str | None:
 
     if not PIXABAY_API_KEY:
@@ -350,7 +354,9 @@ def _search_pixabay(
                 or hit.get("webformatURL")
             )
 
-            if image_url:
+            if image_url and (used_urls is None or image_url not in used_urls):
+                if used_urls is not None:
+                    used_urls.add(image_url)
                 return image_url
 
         return None
@@ -364,7 +370,7 @@ def _search_pixabay(
         return None
 
 
-def _search_wikipedia_image(query: str) -> str | None:
+def _search_wikipedia_image(query: str, used_urls: set[str] | None = None) -> str | None:
     """Search for the most relevant educational image using Wikipedia/Wikimedia.
 
     Strategy (in order):
@@ -378,7 +384,9 @@ def _search_wikipedia_image(query: str) -> str | None:
         # ── 0. Native Language Wikipedia search ──────────────────────────────
         if any(ord(c) > 127 for c in raw_query):
             local_thumb, en_title = _resolve_multilingual_topic(raw_query)
-            if local_thumb:
+            if local_thumb and (used_urls is None or local_thumb not in used_urls):
+                if used_urls is not None:
+                    used_urls.add(local_thumb)
                 return local_thumb
             if en_title:
                 clean_q = en_title
@@ -416,7 +424,9 @@ def _search_wikipedia_image(query: str) -> str | None:
                         if pid == "-1":  # Article not found
                             continue
                         thumb = p.get("thumbnail", {}).get("source", "")
-                        if thumb:
+                        if thumb and (used_urls is None or thumb not in used_urls):
+                            if used_urls is not None:
+                                used_urls.add(thumb)
                             logger.info(
                                 "✅ Wikipedia direct title hit for '%s': article='%s'",
                                 clean_q, p.get("title", ""),
@@ -464,15 +474,16 @@ def _search_wikipedia_image(query: str) -> str | None:
 
                 # Sort: highest relevance first, then biggest image
                 candidates.sort(reverse=True)
-                if candidates and candidates[0][0] > 0:
-                    logger.info("✅ Wikimedia Commons hit for '%s': score=%d", clean_q, candidates[0][0])
-                    return candidates[0][2]
+                for score, sz, img_url in candidates:
+                    if score > 0 and (used_urls is None or img_url not in used_urls):
+                        if used_urls is not None:
+                            used_urls.add(img_url)
+                        logger.info("✅ Wikimedia Commons hit for '%s': score=%d", clean_q, score)
+                        return img_url
         except Exception as e:
             logger.warning("Wikimedia Commons search error: %s", e)
 
-        # ── 2. Wikipedia pageimages with strict title-relevance filter ───────
-        # Searches article pages but only accepts images whose article title
-        # contains query keywords (avoids wildlife/unrelated articles).
+        # ── 3. Wikipedia pageimages with strict title-relevance filter ───────
         try:
             wiki_url = (
                 "https://en.wikipedia.org/w/api.php"
@@ -499,9 +510,10 @@ def _search_wikipedia_image(query: str) -> str | None:
                     score = sum(1 for qw in query_words2 if qw in title_lower)
                     ranked.append((score, p.get("title", ""), thumb))
                 ranked.sort(reverse=True)
-                # Require at least 2 query words to avoid matching wrong people
                 for score, title, img_url in ranked:
-                    if score >= 2:
+                    if score >= 1 and (used_urls is None or img_url not in used_urls):
+                        if used_urls is not None:
+                            used_urls.add(img_url)
                         logger.info(
                             "✅ Wikipedia pageimages hit for '%s': article='%s' score=%d",
                             clean_q, title, score,
@@ -515,6 +527,27 @@ def _search_wikipedia_image(query: str) -> str | None:
     return None
 
 
+def _search_pollinations(query: str, output_path: Path) -> str | None:
+    """Generate high-quality educational image using Pollinations AI."""
+    try:
+        clean_prompt = quote(f"{query.strip()}, educational scientific 3D illustration, realistic diagram, 4k quality, cinematic")
+        url = f"https://image.pollinations.ai/prompt/{clean_prompt}?width=854&height=480&nologo=true&seed=42"
+        headers = {}
+        api_key = os.getenv("POLLINATIONS_API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        resp = requests.get(url, headers=headers, timeout=25)
+        if resp.status_code == 200 and len(resp.content) > 5000:
+            with open(output_path, "wb") as f:
+                f.write(resp.content)
+            logger.info("🎨 Pollinations AI visual generated: %s", output_path)
+            return str(output_path)
+    except Exception as e:
+        logger.warning("Pollinations image generation error: %s", e)
+    return None
+
+
 # ---------------------------------------------------------
 # Main fetch function
 # ---------------------------------------------------------
@@ -522,10 +555,12 @@ def _search_wikipedia_image(query: str) -> str | None:
 async def fetch_background_image(
     query: str,
     output_dir: str | Path | None = None,
+    used_urls: set[str] | None = None,
 ) -> str | None:
     """
     Fetch one relevant background image.
     Prioritizes authentic Wikipedia images for history/biography/geography, then Pexels, then Pixabay.
+    Avoids reusing any image URLs already in used_urls.
     """
     query = _clean_query(query)
     if not query:
@@ -558,22 +593,30 @@ async def fetch_background_image(
         image_url = await loop.run_in_executor(
             None,
             lambda: (
-                _search_pexels(query)
-                or _search_pixabay(query)
-                or _search_wikipedia_image(query)
+                _search_pexels(query, used_urls=used_urls)
+                or _search_pixabay(query, used_urls=used_urls)
+                or _search_wikipedia_image(query, used_urls=used_urls)
             ),
         )
     else:
         image_url = await loop.run_in_executor(
             None,
             lambda: (
-                _search_wikipedia_image(query)
-                or _search_pexels(query)
-                or _search_pixabay(query)
+                _search_wikipedia_image(query, used_urls=used_urls)
+                or _search_pexels(query, used_urls=used_urls)
+                or _search_pixabay(query, used_urls=used_urls)
             ),
         )
 
     if not image_url:
+        # Fall back to Pollinations AI generation
+        pollinations_img = await loop.run_in_executor(
+            None,
+            lambda: _search_pollinations(query, output_path),
+        )
+        if pollinations_img:
+            return pollinations_img
+
         logger.warning(
             "No image found for: %s",
             query,

@@ -102,12 +102,12 @@ async def full_pipeline(
 
     # ── Step 1: Extract Text ────────────────────────────────
     content = ""
+    file_content = ""
+    input_type = "text"
 
-    if text:
-        content = text
-        input_type = "text"
-    elif file:
-        file_bytes, input_type = await handle_uploaded_file(file)
+    if file:
+        file_bytes, file_input_type = await handle_uploaded_file(file)
+        input_type = file_input_type
 
         if input_type == "image_ocr":
             result = await extract_text_from_image(file_bytes)
@@ -129,27 +129,36 @@ async def full_pipeline(
                     f"Sparse OCR ({len(raw_ocr.split())} words). "
                     f"Using filename hint: '{filename_stem}'"
                 )
-                content = filename_stem
+                file_content = filename_stem
                 if raw_ocr:
-                    content += f". Key labels found: {raw_ocr}"
+                    file_content += f". Key labels found: {raw_ocr}"
             else:
-                content = raw_ocr
+                file_content = raw_ocr
         elif input_type == "pdf":
             result = await extract_text_from_pdf(file_bytes)
-            content = result["text"]
+            file_content = result["text"]
         elif input_type == "pptx":
             result = await extract_text_from_pptx(file_bytes)
-            content = result["text"]
+            file_content = result["text"]
         elif input_type == "docx":
             result = await extract_text_from_docx(file_bytes)
-            content = result["text"]
+            file_content = result["text"]
         elif input_type == "audio":
             import os
             _, ext = os.path.splitext(file.filename)
             result = await extract_text_from_audio(file_bytes, ext)
-            content = result["text"]
+            file_content = result["text"]
         elif input_type == "text_file":
-            content = file_bytes.decode("utf-8")
+            file_content = file_bytes.decode("utf-8")
+
+    if file_content and file_content.strip():
+        if text and text.strip():
+            content = f"{text.strip()}\n\n[Attached Content from {file.filename}]:\n{file_content.strip()}"
+        else:
+            content = file_content.strip()
+    elif text and text.strip():
+        content = text.strip()
+        input_type = "text"
     else:
         raise HTTPException(400, "Please provide either 'text' or upload a 'file'.")
 
@@ -167,16 +176,21 @@ async def full_pipeline(
     if kb_result["was_enriched"]:
         _safe_print(f"  \u251c\u2500 [1.1/7] Enriched with Knowledge Base ({kb_result['source']})")
 
-    # ── Step 1.1: Content Filtering (Trained Model 🔥) ──────
-    filter_result = await filter_content(enriched_content)
-    filtered_text = filter_result["filtered_text"]
+    # ── Step 1.1 & 1.2: Content Filtering & Summarization ──────
+    # For short topics/summaries (<1500 chars), pass straight through to save 2 LLM roundtrips & avoid rate limits
+    if len(enriched_content) > 1500:
+        filter_result = await filter_content(enriched_content)
+        filtered_text = filter_result["filtered_text"]
+        summary_result = await summarize_text(filtered_text)
+        summarized_text = summary_result["summary"]
+        _safe_print(f"  \u251c\u2500 [1.2/7] Summarized content ({summary_result['compression_ratio']*100:.0f}% compressed)")
+    else:
+        filter_result = {"model_used": "bypassed_short_topic", "filtered_text": enriched_content}
+        summary_result = {"model_used": "bypassed_short_topic", "compression_ratio": 0.0, "summary": enriched_content}
+        summarized_text = enriched_content
+        _safe_print("  \u251c\u2500 [1.2/7] Fast-path: bypassed redundant filter/summarize")
 
-    # ── Step 1.2: Summarization (Trained Model 🔥) ──────────
-    summary_result = await summarize_text(filtered_text)
-    summarized_text = summary_result["summary"]
-    _safe_print(f"  \u251c\u2500 [1.2/7] Summarized content ({summary_result['compression_ratio']*100:.0f}% compressed)")
-
-    # \u2500\u2500 Step 2: Generate Dynamic Scenes (Groq Director) \u2500\u2500\u2500
+    # ── Step 2: Generate Dynamic Scenes (Groq Director) ───
     _safe_print(f"  \u251c\u2500 [2/7] Generating Lesson Storyboard ({learning_mode} mode)...")
     language_name = SUPPORTED_LANGUAGES.get(target_language, "English")
     scenes = await generate_scenes(
@@ -188,20 +202,19 @@ async def full_pipeline(
     total_scenes_cnt = scenes.get('total_scenes', len(scenes.get('scenes', [])))
     _safe_print(f"  \u251c\u2500 [2/7] Storyboard Ready: {total_scenes_cnt} scenes generated")
 
-    # \u2500\u2500 Steps 2.1 + 3 in PARALLEL (quiz + emotions don't depend on each other)
-    _safe_print(f"  \u251c\u2500 [3/7] Generating MCQ Quiz & Scene Emotion Detection...")
+    # ── Step 3: Emotion Detection & Background Quiz Task ───
+    # Launch quiz generation asynchronously so video rendering starts immediately!
     import asyncio as _asyncio
-
-    quiz_data, scenes = await _asyncio.gather(
+    quiz_task = _asyncio.create_task(
         generate_quiz_from_model(
             content=summarized_text,
             num_questions=5,
             difficulty="medium",
             language=language_name,
-        ),
-        detect_scene_emotions(scenes),   # returns updated scenes
+        )
     )
-    _safe_print(f"  \u251c\u2500 [3/7] Quiz & Emotion analysis complete ({quiz_data.get('total_questions', 0)} questions)")
+    scenes = await detect_scene_emotions(scenes)
+    _safe_print("  \u251c\u2500 [3/7] Emotion analysis complete. Quiz generating in background...")
 
     # \u2500\u2500 Step 4: Translate (if not English) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
     scenes["language"] = target_language
@@ -308,6 +321,13 @@ async def full_pipeline(
         "wiki_extract": wiki_data.get("extract") if wiki_data else None,
         "wiki_url": wiki_data.get("url") if wiki_data else None,
     }
+
+    # ── Wait for background quiz to finish (runs concurrently with video) ──
+    try:
+        quiz_data = await quiz_task
+    except Exception as e:
+        logger.warning("Background quiz generation failed: %s", e)
+        quiz_data = {"questions": [], "total_questions": 0, "model_used": "fallback"}
 
     # ── Build Response ──────────────────────────────────────
     response = {

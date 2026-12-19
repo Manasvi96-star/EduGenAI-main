@@ -39,7 +39,7 @@ from services.text_renderer import draw_text_cv2, wrap_text, get_text_size
 
 WIDTH = 854
 HEIGHT = 480
-FPS = 6
+FPS = 12
 
 
 # ------------------------------------------------------------
@@ -132,6 +132,11 @@ def _draw_glow(
         0,
         dst=frame,
     )
+
+
+def _animate_ambient_particles(frame: np.ndarray, t: float, motion_name: str) -> None:
+    """Subtle atmospheric lighting particles without intrusive lines or stick-tails."""
+    pass
 
 
 # ------------------------------------------------------------
@@ -231,7 +236,7 @@ def _draw_stage_badge(pil_draw, text: str, step_num: int, color_bg: tuple, width
     bbox = pil_draw.textbbox((0, 0), badge_str, font=font_badge)
     tw = bbox[2] - bbox[0]
     bx1 = 30
-    by1 = 20
+    by1 = 36
     bx2 = bx1 + tw + 28
     by2 = by1 + 26
     pil_draw.rectangle([(bx1, by1), (bx2, by2)], fill=color_bg)
@@ -945,39 +950,128 @@ def _animate_circuits_energy(
 
 
 
-def _animate_dna_double_helix(
-    frame: np.ndarray,
-    t: float,
-) -> None:
-    """Animate a 3D rotating DNA double helix on the right side."""
-    h, w = frame.shape[:2]
-    center_x = int(w * 0.78)
-    
-    num_rungs = 14
-    spacing = 24
-    start_y = int(h * 0.15)
-    
+def _draw_dna_helix_at(frame, cx, start_y, t, scale=1.0, c1=(60, 220, 255), c2=(255, 110, 180)):
+    num_rungs = 12
+    spacing = int(22 * scale)
     for r in range(num_rungs):
         ry = start_y + r * spacing
-        angle = t * 2.5 + r * 0.45
-        
-        offset = int(math.sin(angle) * 45)
-        depth = math.cos(angle) # -1 to 1 for z-index
-        
-        x1 = center_x + offset
-        x2 = center_x - offset
-        
-        # Rung connecting strand
-        rung_color = (180, 140, 60) if depth > 0 else (100, 80, 35)
-        cv2.line(frame, (x1, ry), (x2, ry), rung_color, 1, cv2.LINE_AA)
-        
-        # Strand 1 node
-        rad1 = 5 if depth > 0 else 3
-        cv2.circle(frame, (x1, ry), rad1, (60, 220, 255) if depth > 0 else (30, 120, 150), -1, cv2.LINE_AA)
-        
-        # Strand 2 node
-        rad2 = 5 if depth <= 0 else 3
-        cv2.circle(frame, (x2, ry), rad2, (255, 110, 180) if depth <= 0 else (140, 50, 90), -1, cv2.LINE_AA)
+        angle = t * 2.2 + r * 0.45
+        offset = int(math.sin(angle) * 38 * scale)
+        depth = math.cos(angle)
+        x1, x2 = cx + offset, cx - offset
+        cv2.line(frame, (x1, ry), (x2, ry), (180, 140, 60) if depth > 0 else (100, 80, 35), 1, cv2.LINE_AA)
+        cv2.circle(frame, (x1, ry), 5 if depth > 0 else 3, c1 if depth > 0 else (30, 120, 150), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x2, ry), 5 if depth <= 0 else 3, c2 if depth <= 0 else (140, 50, 90), -1, cv2.LINE_AA)
+
+
+def _animate_dna_double_helix(frame: np.ndarray, t: float) -> None:
+    """Intact DNA double helix — starting clip of the replication process."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    _draw_dna_helix_at(frame, int(w * 0.52), int(h * 0.12), t)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "1. DNA Double Helix — Genetic Code", 1, (14, 165, 233), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_dna_unwind(frame: np.ndarray, t: float) -> None:
+    """Helicase unzips the helix into a Y-shaped replication fork."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    cx, cy = int(w * 0.5), int(h * 0.58)
+    open_amt = 40 + int(28 * (0.5 + 0.5 * math.sin(t * 1.6)))
+    cv2.line(frame, (cx, cy + 110), (cx, cy + 20), (70, 200, 255), 4, cv2.LINE_AA)
+    cv2.line(frame, (cx, cy + 20), (cx - open_amt, cy - 90), (70, 200, 255), 4, cv2.LINE_AA)
+    cv2.line(frame, (cx, cy + 20), (cx + open_amt, cy - 90), (255, 110, 180), 4, cv2.LINE_AA)
+    # Helicase enzyme at the fork
+    hx, hy = cx, cy + 12
+    _draw_glow(frame, (hx, hy), 42, 0.35)
+    cv2.circle(frame, (hx, hy), 22, (250, 200, 70), -1, cv2.LINE_AA)
+    cv2.putText(frame, "helicase", (hx - 38, hy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (20, 20, 20), 1, cv2.LINE_AA)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "2. Helicase Unwinds the Helix", 2, (245, 158, 11), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_dna_primers(frame: np.ndarray, t: float) -> None:
+    """RNA primers attach so copying can begin."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    y1, y2 = int(h * 0.38), int(h * 0.62)
+    cv2.line(frame, (80, y1), (w - 80, y1), (70, 200, 255), 3, cv2.LINE_AA)
+    cv2.line(frame, (80, y2), (w - 80, y2), (255, 110, 180), 3, cv2.LINE_AA)
+    for i, x0 in enumerate((180, 400, 620)):
+        pulse = 0.5 + 0.5 * math.sin(t * 3 + i)
+        if pulse > 0.25:
+            cv2.line(frame, (x0, y1 + 6), (x0 + 70, y1 + 6), (80, 255, 140), 6, cv2.LINE_AA)
+            cv2.putText(frame, "primer", (x0, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (80, 255, 140), 1, cv2.LINE_AA)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "3. Primase Places RNA Primers", 3, (34, 197, 94), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_dna_polymerase(frame: np.ndarray, t: float) -> None:
+    """DNA polymerase adds complementary bases A-T and G-C."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    y = int(h * 0.52)
+    cv2.line(frame, (50, y), (w - 50, y), (70, 200, 255), 4, cv2.LINE_AA)
+    prog = (t * 0.18) % 1.0
+    px = int(80 + prog * (w - 180))
+    bases = [("A", (80, 160, 255)), ("T", (80, 255, 160)), ("G", (255, 180, 80)), ("C", (255, 110, 180))]
+    for i in range(int(prog * 10)):
+        bx = 90 + i * 70
+        if bx < px - 20:
+            letter, col = bases[i % 4]
+            cv2.circle(frame, (bx, y - 22), 12, col, -1, cv2.LINE_AA)
+            cv2.putText(frame, letter, (bx - 6, y - 17), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (20, 20, 20), 1, cv2.LINE_AA)
+    _draw_glow(frame, (px, y), 48, 0.3)
+    cv2.circle(frame, (px, y), 26, (250, 210, 80), -1, cv2.LINE_AA)
+    cv2.putText(frame, "pol", (px - 16, y + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (20, 20, 20), 1, cv2.LINE_AA)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "4. DNA Polymerase Copies Bases  A-T  G-C", 4, (59, 130, 246), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_dna_fork(frame: np.ndarray, t: float) -> None:
+    """Leading strand is continuous; lagging strand is Okazaki fragments."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    cx, cy = int(w * 0.28), int(h * 0.55)
+    cv2.line(frame, (cx, cy + 80), (cx + 80, cy), (180, 180, 200), 3, cv2.LINE_AA)
+    # Leading strand growing smoothly
+    lead = int(90 + (t * 40) % 220)
+    cv2.arrowedLine(frame, (cx + 90, cy - 30), (cx + 90 + lead, cy - 30), (80, 255, 160), 4, cv2.LINE_AA, tipLength=0.12)
+    cv2.putText(frame, "leading strand (continuous)", (cx + 90, cy - 42), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (80, 255, 160), 1, cv2.LINE_AA)
+    # Lagging Okazaki fragments
+    for i in range(4):
+        vis = (t * 0.7 + i * 0.2) % 1.0
+        fx = cx + 110 + i * 90
+        if vis > 0.2:
+            cv2.line(frame, (fx, cy + 28), (fx + 55, cy + 28), (255, 160, 80), 5, cv2.LINE_AA)
+    cv2.putText(frame, "lagging strand (Okazaki fragments)", (cx + 90, cy + 52), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 160, 80), 1, cv2.LINE_AA)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "5. Leading & Lagging Strands", 5, (249, 115, 22), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_dna_daughters(frame: np.ndarray, t: float) -> None:
+    """Two identical daughter helices — semi-conservative replication."""
+    h, w = frame.shape[:2]
+    frame[:] = (16, 22, 36)
+    _draw_dna_helix_at(frame, int(w * 0.32), int(h * 0.16), t, scale=0.85, c1=(60, 220, 255), c2=(80, 255, 160))
+    _draw_dna_helix_at(frame, int(w * 0.68), int(h * 0.16), t + 0.4, scale=0.85, c1=(255, 110, 180), c2=(80, 255, 160))
+    cv2.putText(frame, "parent + new", (int(w * 0.22), h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 230, 255), 1, cv2.LINE_AA)
+    cv2.putText(frame, "parent + new", (int(w * 0.58), h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 230, 255), 1, cv2.LINE_AA)
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "6. Two Daughter DNA Molecules", 6, (168, 85, 247), w)
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
 
 def _animate_space_orbits(
@@ -1006,6 +1100,140 @@ def _animate_space_orbits(
         
         cv2.circle(frame, (px, py), sz, col, -1, cv2.LINE_AA)
         cv2.circle(frame, (px, py), sz + 3, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def _animate_physics_inertia(frame: np.ndarray, t: float) -> None:
+    """Scene: Newton's 1st Law of Inertia - body in motion maintains constant velocity."""
+    h, w = frame.shape[:2]
+    frame[:] = (18, 22, 34)
+
+    # Grid background (spatial coordinate reference frame)
+    for gx in range(0, w, 50):
+        cv2.line(frame, (gx, 0), (gx, h), (26, 32, 48), 1)
+    for gy in range(0, h, 50):
+        cv2.line(frame, (0, gy), (w, gy), (26, 32, 48), 1)
+
+    # Reference track / vector axis
+    axis_y = int(h * 0.52)
+    cv2.line(frame, (40, axis_y), (w - 40, axis_y), (60, 90, 140), 2, cv2.LINE_AA)
+
+    # Moving sphere at constant velocity across the frame
+    prog = (t * 0.22) % 1.0
+    ball_x = int(60 + prog * (w - 120))
+    ball_y = axis_y - 20
+
+    # Motion trail
+    for i in range(1, 6):
+        trail_x = ball_x - i * 18
+        if trail_x > 40:
+            cv2.circle(frame, (trail_x, ball_y), max(2, 14 - i * 2), (40, 140, 200), -1, cv2.LINE_AA)
+
+    # Glowing sphere (Body in uniform motion)
+    _draw_glow(frame, (ball_x, ball_y), 50, 0.3)
+    cv2.circle(frame, (ball_x, ball_y), 18, (100, 220, 255), -1, cv2.LINE_AA)
+    cv2.circle(frame, (ball_x, ball_y), 18, (255, 255, 255), 2, cv2.LINE_AA)
+
+    # Velocity Vector Arrow: v_vector
+    arrow_len = 70
+    cv2.arrowedLine(frame, (ball_x + 18, ball_y), (ball_x + 18 + arrow_len, ball_y), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.25)
+    cv2.putText(frame, "v = const", (ball_x + 24, ball_y - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 255, 140), 1, cv2.LINE_AA)
+
+    # Status Cards
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "Newton's 1st Law: Law of Inertia", 1, (30, 64, 175), w)
+
+    font_sub = _get_font(13, is_bold=True)
+    draw.rounded_rectangle([(40, h - 90), (320, h - 45)], radius=8, fill=(15, 23, 42, 220), outline=(56, 189, 248), width=1)
+    draw.text((54, h - 80), "Net Force:  \u03a3F = 0 \u2192 a = 0", font=font_sub, fill=(255, 255, 255))
+    draw.text((54, h - 62), "Constant Velocity in Space", font=_get_font(11), fill=(160, 210, 255))
+
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_physics_force_acceleration(frame: np.ndarray, t: float) -> None:
+    """Scene: Newton's 2nd Law - Force produces acceleration F = m * a."""
+    h, w = frame.shape[:2]
+    frame[:] = (20, 18, 30)
+
+    # Coordinate track
+    track_y = int(h * 0.55)
+    cv2.line(frame, (40, track_y), (w - 40, track_y), (70, 70, 110), 3, cv2.LINE_AA)
+
+    # Accelerating body: x(t) = 0.5 * a * t^2
+    cycle_t = t % 4.0
+    acc = 0.35
+    prog = min(1.0, 0.5 * acc * (cycle_t ** 2))
+    block_x = int(120 + prog * (w - 280))
+    block_w, block_h = 70, 50
+    block_y = track_y - block_h
+
+    # Mass block
+    cv2.rectangle(frame, (block_x, block_y), (block_x + block_w, track_y), (40, 80, 160), -1)
+    cv2.rectangle(frame, (block_x, block_y), (block_x + block_w, track_y), (80, 160, 240), 2, cv2.LINE_AA)
+    cv2.putText(frame, "m = 5kg", (block_x + 12, block_y + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+
+    # Applied Force Vector (Large red/orange arrow pushing block)
+    force_len = 65 + int(10 * math.sin(t * 5.0))
+    cv2.arrowedLine(frame, (block_x - force_len, block_y + 25), (block_x, block_y + 25), (60, 100, 255), 4, cv2.LINE_AA, tipLength=0.25)
+    cv2.putText(frame, "Force F", (block_x - force_len + 5, block_y + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 140, 255), 2, cv2.LINE_AA)
+
+    # Acceleration Vector (Green arrow above block)
+    cv2.arrowedLine(frame, (block_x + 15, block_y - 12), (block_x + 15 + int(50 * (cycle_t / 4.0 + 0.3)), block_y - 12), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.3)
+    cv2.putText(frame, "a = F/m", (block_x + 20, block_y - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (100, 255, 140), 1, cv2.LINE_AA)
+
+    # Stage Badge & Formula Box
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "Newton's 2nd Law: Force & Acceleration", 2, (185, 28, 28), w)
+
+    font_sub = _get_font(14, is_bold=True)
+    draw.rounded_rectangle([(40, h - 85), (290, h - 45)], radius=8, fill=(15, 23, 42, 220), outline=(239, 68, 68), width=1)
+    draw.text((54, h - 75), "Formula:  F = m \u00d7 a", font=font_sub, fill=(255, 255, 255))
+
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_physics_action_reaction(frame: np.ndarray, t: float) -> None:
+    """Scene: Newton's 3rd Law - Equal and opposite reaction forces."""
+    h, w = frame.shape[:2]
+    frame[:] = (18, 20, 30)
+
+    cx, cy = int(w * 0.5), int(h * 0.5)
+
+    # Two colliding / interacting spheres
+    gap = 8 + int(6 * math.sin(t * 3.0))
+    r = 35
+
+    # Sphere A (Left)
+    _draw_glow(frame, (cx - r - gap, cy), 60, 0.25)
+    cv2.circle(frame, (cx - r - gap, cy), r, (50, 140, 220), -1, cv2.LINE_AA)
+    cv2.circle(frame, (cx - r - gap, cy), r, (120, 200, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, "A", (cx - r - gap - 6, cy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+
+    # Sphere B (Right)
+    _draw_glow(frame, (cx + r + gap, cy), 60, 0.25)
+    cv2.circle(frame, (cx + r + gap, cy), r, (220, 110, 50), -1, cv2.LINE_AA)
+    cv2.circle(frame, (cx + r + gap, cy), r, (255, 170, 120), 2, cv2.LINE_AA)
+    cv2.putText(frame, "B", (cx + r + gap - 6, cy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+
+    # Opposing Force Vectors: F_AB on B (right) and F_BA on A (left)
+    cv2.arrowedLine(frame, (cx + r + gap + r, cy), (cx + r + gap + r + 60, cy), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.25)
+    cv2.putText(frame, "F_A->B", (cx + r + gap + r + 10, cy - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (100, 255, 140), 1, cv2.LINE_AA)
+
+    cv2.arrowedLine(frame, (cx - r - gap - r, cy), (cx - r - gap - r - 60, cy), (80, 160, 255), 3, cv2.LINE_AA, tipLength=0.25)
+    cv2.putText(frame, "F_B->A", (cx - r - gap - r - 65, cy - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (120, 190, 255), 1, cv2.LINE_AA)
+
+    # Stage Badge & Law Card
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    _draw_stage_badge(draw, "Newton's 3rd Law: Action & Reaction", 3, (16, 185, 129), w)
+
+    font_sub = _get_font(13, is_bold=True)
+    draw.rounded_rectangle([(cx - 150, h - 85), (cx + 150, h - 45)], radius=8, fill=(15, 23, 42, 220), outline=(16, 185, 129), width=1)
+    draw.text((cx - 125, h - 75), "F_action = - F_reaction", font=font_sub, fill=(255, 255, 255))
+
+    frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
 
 def _animate_hud_overlay(
@@ -1305,7 +1533,7 @@ def _animate_equation_overlay(
     box_w = min(w - 40, max(360, len(eq_text) * 15 + 48))
     box_h = 58
     box_x = (w - box_w) // 2
-    box_y = 48
+    box_y = int(h * 0.44)
 
     # Glassmorphic rounded background
     overlay = frame.copy()
@@ -1351,6 +1579,150 @@ def _animate_equation_overlay(
 
     draw.text((tx, ty), eq_text, font=font, fill=(255, 255, 255))
     frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def _animate_scientific_mechanism_overlay(frame: np.ndarray, t: float, motion_name: str) -> None:
+    """Render dynamic animated scientific processes (photons, water flow, CO2, O2, vectors) on top of AI backgrounds."""
+    h, w = frame.shape[:2]
+    mn = (motion_name or "").lower()
+
+    # 1. Sunlight Photons (Soft floating golden motes & volumetric solar bloom — NO stick lines!)
+    if mn in ("plant_sunlight", "photo_sunlight", "sunlight", "light_energy", "photons"):
+        # Pulsing solar corona bloom in top-left
+        sun_r = int(95 + 18 * math.sin(t * 2.5))
+        _draw_glow(frame, (90, 80), sun_r, 0.32)
+
+        # Soft glowing golden photon motes drifting into foliage
+        for i in range(14):
+            p = (t * 0.32 + i * 0.071) % 1.0
+            px = int(40 + p * (w - 110))
+            py = int(35 + p * (h - 90) + math.sin(t * 3.5 + i) * 10)
+            cv2.circle(frame, (px, py), 4, (140, 240, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, (px, py), 8, (100, 215, 255), 1, cv2.LINE_AA)
+
+    # 2. Water Absorption through Roots & Xylem (Bioluminescent blue pulses rising upward)
+    elif mn in ("photo_roots", "photo_water", "roots", "water_uptake", "xylem"):
+        # Pulsing water capillary flow upward through center
+        for i in range(12):
+            p = (t * 0.34 + i * 0.083) % 1.0
+            py = int((h - 35) - p * (h - 80))
+            px = int(w * 0.5 + math.sin(t * 3.5 + i * 2) * 22 + ((i % 3) - 1) * 36)
+            cv2.circle(frame, (px, py), 5, (255, 195, 50), -1, cv2.LINE_AA)
+            cv2.circle(frame, (px, py), 10, (255, 230, 110), 1, cv2.LINE_AA)
+        _draw_glow(frame, (w // 2, h - 45), 80, 0.22)
+
+    # 3. Carbon Dioxide (CO2) Absorption via Stomata (Floating molecules drifting into pore)
+    elif mn in ("photo_stomata", "photo_co2", "stomata", "carbon_dioxide", "guard_cells"):
+        # Floating CO2 molecules (grey carbon center, red oxygen atoms) drifting into leaf
+        for i in range(9):
+            cp = (t * 0.28 + i * 0.11) % 1.0
+            cx = int(70 + cp * (w * 0.5 - 70) + math.sin(t * 2.5 + i) * 12)
+            cy = int(h * 0.5 + math.sin(t * 3.0 + i) * 26 + ((i % 5) - 2) * 22)
+            cv2.circle(frame, (cx, cy), 6, (175, 175, 185), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx - 7, cy), 4, (60, 75, 230), -1, cv2.LINE_AA)
+            cv2.circle(frame, (cx + 7, cy), 4, (60, 75, 230), -1, cv2.LINE_AA)
+        # Subtle pore breathing pulsation in center
+        pore_pulse = int(55 + 10 * math.sin(t * 2.0))
+        _draw_glow(frame, (w // 2, int(h * 0.52)), pore_pulse, 0.18)
+
+    # 4. Chloroplast & Chemical Conversion (ATP) (Sparkling golden ATP halo orbiting center)
+    elif mn in ("photo_chloroplast", "chloroplast", "chlorophyll", "thylakoid", "light_reaction"):
+        center_x, center_y = w // 2, int(h * 0.52)
+        for i in range(14):
+            ang = t * 1.8 + i * (2 * math.pi / 14)
+            r_x = 150 + 20 * math.sin(t * 2.2 + i)
+            r_y = 85 + 12 * math.cos(t * 2.2 + i)
+            ax = int(center_x + math.cos(ang) * r_x)
+            ay = int(center_y + math.sin(ang) * r_y)
+            cv2.circle(frame, (ax, ay), 5, (60, 235, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, (ax, ay), 10, (100, 245, 255), 1, cv2.LINE_AA)
+        _draw_glow(frame, (center_x, center_y), 85, 0.22)
+
+    # 5. Oxygen (O2) Released to Earth & Atmosphere (Sparkling bubbles rising upward)
+    elif mn in ("photo_oxygen", "oxygen_glucose", "photo_glucose", "glucose", "energy_storage", "oxygen"):
+        for i in range(12):
+            op = (t * 0.30 + i * 0.083) % 1.0
+            oy = int((h - 50) - op * (h - 30))
+            ox = int(70 + i * 62 + math.sin(t * 3.5 + i) * 16)
+            cv2.circle(frame, (ox - 6, oy), 6, (120, 245, 160), 2, cv2.LINE_AA)
+            cv2.circle(frame, (ox + 6, oy), 6, (120, 245, 160), 2, cv2.LINE_AA)
+            cv2.circle(frame, (ox - 4, oy - 2), 2, (255, 255, 255), -1, cv2.LINE_AA)
+        # Expanding glucose energy pulse
+        wave_r = int((t * 70) % 200)
+        cv2.circle(frame, (w // 2, int(h * 0.52)), wave_r, (40, 210, 245), 2, cv2.LINE_AA)
+
+    # 6. Newton's 1st Law (Inertia)
+    elif mn in ("physics_inertia", "inertia"):
+        prog = (t * 0.22) % 1.0
+        bx = int(60 + prog * (w - 140))
+        by = int(h * 0.52)
+        cv2.circle(frame, (bx, by), 16, (100, 220, 255), -1, cv2.LINE_AA)
+        cv2.arrowedLine(frame, (bx + 16, by), (bx + 85, by), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.25)
+        cv2.putText(frame, "v = const", (bx + 20, by - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 255, 140), 1, cv2.LINE_AA)
+
+    # 7. Newton's 2nd Law (Force / Acceleration)
+    elif mn in ("physics_force_acceleration", "force", "acceleration", "f_ma"):
+        cycle_t = t % 4.0
+        acc = 0.35
+        prog = min(1.0, 0.5 * acc * (cycle_t ** 2))
+        bx = int(120 + prog * (w - 280))
+        by = int(h * 0.52)
+        cv2.arrowedLine(frame, (bx - 70, by), (bx, by), (60, 100, 255), 4, cv2.LINE_AA, tipLength=0.25)
+        cv2.arrowedLine(frame, (bx + 15, by - 15), (bx + 75, by - 15), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.3)
+        cv2.putText(frame, "F = m*a", (bx + 20, by - 24), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 255, 140), 1, cv2.LINE_AA)
+
+    # 8. Newton's 3rd Law (Action / Reaction)
+    elif mn in ("physics_action_reaction", "action_reaction", "newton_third"):
+        cx, cy = int(w * 0.5), int(h * 0.5)
+        cv2.arrowedLine(frame, (cx + 30, cy), (cx + 100, cy), (80, 240, 120), 3, cv2.LINE_AA, tipLength=0.25)
+        cv2.putText(frame, "F_action", (cx + 40, cy - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 255, 140), 1, cv2.LINE_AA)
+        cv2.arrowedLine(frame, (cx - 30, cy), (cx - 100, cy), (80, 160, 255), 3, cv2.LINE_AA, tipLength=0.25)
+        cv2.putText(frame, "-F_reaction", (cx - 95, cy - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (120, 190, 255), 1, cv2.LINE_AA)
+
+    # 9. DNA Replication (Double Helix rotation, unwinding, polymerase synthesis)
+    elif any(k in mn for k in ("dna", "helix", "polymerase", "primase", "okazaki")):
+        cx, cy = int(w * 0.5), int(h * 0.5)
+        # Dynamic rotating nucleotide nodes
+        for i in range(16):
+            phase = t * 1.6 + i * 0.35
+            dx = int((i - 8) * 36)
+            y1 = int(cy + math.sin(phase) * 60)
+            y2 = int(cy - math.sin(phase) * 60)
+            x = int(cx + dx)
+            if 40 < x < w - 40:
+                # Base pair rungs
+                cv2.line(frame, (x, y1), (x, y2), (70, 180, 240), 2, cv2.LINE_AA)
+                # Adenine-Thymine / Guanine-Cytosine glowing nodes
+                cv2.circle(frame, (x, y1), 5, (255, 120, 60), -1, cv2.LINE_AA)
+                cv2.circle(frame, (x, y2), 5, (60, 230, 130), -1, cv2.LINE_AA)
+        # Enzyme activity glow in center
+        _draw_glow(frame, (cx, cy), 90, 0.22)
+
+    # 10. Blockchain (Decentralized P2P network, cryptographic hash blocks, mining, smart contracts)
+    elif any(k in mn for k in ("blockchain", "mining", "smart_contract", "crypto")):
+        cx, cy = int(w * 0.5), int(h * 0.52)
+        # Interconnected P2P network nodes
+        nodes = [
+            (int(cx - 160), int(cy - 50)),
+            (int(cx - 70), int(cy + 60)),
+            (int(cx + 80), int(cy - 65)),
+            (int(cx + 170), int(cy + 45)),
+            (int(cx), int(cy - 10)),
+        ]
+        # Data pulse travelling along edges
+        for idx1 in range(len(nodes)):
+            idx2 = (idx1 + 1) % len(nodes)
+            p1, p2 = nodes[idx1], nodes[idx2]
+            cv2.line(frame, p1, p2, (80, 160, 240), 2, cv2.LINE_AA)
+            pulse_p = (t * 0.5 + idx1 * 0.2) % 1.0
+            px = int(p1[0] + (p2[0] - p1[0]) * pulse_p)
+            py = int(p1[1] + (p2[1] - p1[1]) * pulse_p)
+            cv2.circle(frame, (px, py), 5, (255, 220, 80), -1, cv2.LINE_AA)
+
+        for nx, ny in nodes:
+            cv2.circle(frame, (nx, ny), 8, (60, 220, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, (nx, ny), 14, (120, 240, 255), 1, cv2.LINE_AA)
+        _draw_glow(frame, (cx, cy), 100, 0.20)
 
 
 # ------------------------------------------------------------
@@ -1463,7 +1835,7 @@ def render_educational_scene(
                 38,
             )
 
-        # ── 1. Documentary / History / Biography Presentation (Split Educational Slide + Framed Image) ──
+        # ── 1. History, Biography, Culture, Geography: Split-screen slide with study note + authentic picture ──
         if motion_name in ("documentary", "narrative", "biography", "history", "geography", "map", "culture", "person"):
             frame = _render_documentary_slide(
                 frame,
@@ -1475,7 +1847,36 @@ def render_educational_scene(
                 lang_code=lang_code,
             )
 
-        # ── 2. Specialized Photosynthesis & Biology Stage Modes ──
+        # ── 2. For Animated Science topics with an AI background image, animate the active mechanism ──
+        elif image is not None:
+            # Active biological / physical process animation overlay
+            _animate_scientific_mechanism_overlay(frame, t, motion_name)
+
+            # Subtle top and bottom dark gradient for title and subtitle legibility
+            grad_top = np.zeros_like(frame)
+            for gy in range(80):
+                alpha = int(140 * (1.0 - gy / 80.0))
+                cv2.line(grad_top, (0, gy), (WIDTH, gy), (0, 0, 0), 1)
+            grad_bot = np.zeros_like(frame)
+            for gy in range(HEIGHT - 90, HEIGHT):
+                alpha = int(150 * ((gy - (HEIGHT - 90)) / 90.0))
+                cv2.line(grad_bot, (0, gy), (WIDTH, gy), (0, 0, 0), 1)
+            cv2.addWeighted(grad_top, 0.40, frame, 0.60, 0, frame)
+            cv2.addWeighted(grad_bot, 0.40, frame, 0.60, 0, frame)
+
+            # Elegant title header pill
+            if title:
+                pil_t = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                dt = ImageDraw.Draw(pil_t)
+                title_txt = str(title).strip()
+                font_title = _get_font(18, is_bold=True, text=title_txt, lang_code=lang_code)
+                t_w = dt.textlength(title_txt, font=font_title)
+                pill_w = int(t_w + 32)
+                dt.rounded_rectangle([(30, 24), (30 + pill_w, 60)], radius=12, fill=(15, 23, 42, 220), outline=(56, 189, 248), width=1)
+                dt.text((46, 31), title_txt, font=font_title, fill=(255, 255, 255))
+                frame[:] = cv2.cvtColor(np.array(pil_t), cv2.COLOR_RGB2BGR)
+
+        # ── 3. Fallback procedural animations if NO image was provided for science topics ──
         elif motion_name in ("plant_sunlight", "photo_sunlight", "sunlight", "light_energy", "photons"):
             _animate_scene_sunlight(frame, t)
 
@@ -1494,11 +1895,28 @@ def render_educational_scene(
         elif motion_name in ("photo_equation", "photosynthesis", "master_diagram", "botany", "plant"):
             _animate_photosynthesis_full_diagram(frame, t)
 
-        elif motion_name in ("dna", "genetics", "biology", "cells"):
-            _animate_dna_double_helix(
-                frame,
-                t,
-            )
+        elif motion_name in ("dna", "dna_helix", "genetics", "biology", "cells"):
+            _animate_dna_double_helix(frame, t)
+        elif motion_name in ("dna_unwind", "helicase"):
+            _animate_dna_unwind(frame, t)
+        elif motion_name in ("dna_primers", "primase"):
+            _animate_dna_primers(frame, t)
+        elif motion_name in ("dna_polymerase",):
+            _animate_dna_polymerase(frame, t)
+        elif motion_name in ("dna_fork", "okazaki"):
+            _animate_dna_fork(frame, t)
+        elif motion_name in ("dna_daughters",):
+            _animate_dna_daughters(frame, t)
+
+        # ── 3. Physics & Mechanics (Newton's Laws) ──
+        elif motion_name in ("physics_inertia", "inertia"):
+            _animate_physics_inertia(frame, t)
+
+        elif motion_name in ("physics_force_acceleration", "force", "acceleration", "f_ma"):
+            _animate_physics_force_acceleration(frame, t)
+
+        elif motion_name in ("physics_action_reaction", "action_reaction", "newton_third"):
+            _animate_physics_action_reaction(frame, t)
 
         elif motion_name in ("space", "orbits", "astronomy", "gravity"):
             _animate_space_orbits(
@@ -1506,7 +1924,7 @@ def render_educational_scene(
                 t,
             )
 
-        # ── 3. Blockchain & Web3 Technologies ──
+        # ── 4. Blockchain & Web3 Technologies ──
         elif motion_name in ("blockchain_network", "blockchain", "crypto", "distributed_ledger", "web3", "p2p"):
             _animate_blockchain_network(frame, t)
 
@@ -1519,24 +1937,17 @@ def render_educational_scene(
         elif motion_name in ("blockchain_smart_contracts", "smart_contracts", "contracts", "dapp", "ethereum"):
             _animate_blockchain_smart_contracts(frame, t)
 
-        # ── 4. Computer Science / Circuits ──
+        # ── 5. Computer Science / Circuits ──
         elif motion_name in ("circuits", "energy", "electricity", "computer_science", "code", "cpu", "chip"):
             _animate_circuits_energy(frame, t)
 
-        # ── 5. Educational Equation & Chemical Reaction Overlay (Only for equation scenes) ──
+        # ── 6. Educational Equation & Chemical Reaction Overlay (Only for fallback scenes without image) ──
         active_eq = str(equation or "").strip()
         
-        # Show equation overlay when specifically requested or on equation/master diagram scenes
-        if motion_name in ("photo_equation", "equation"):
+        # Show equation overlay ONLY on equation scenes when NO AI background image is present
+        if image is None and motion_name in ("photo_equation", "equation"):
             if not active_eq:
                 active_eq = "6CO2 + 6H2O + Sunlight  ->  C6H12O6 + 6O2"
-            _animate_equation_overlay(
-                frame,
-                t,
-                active_eq,
-                duration,
-            )
-        elif active_eq and motion_name not in ("documentary", "narrative", "biography", "history", "geography", "map", "culture", "person"):
             _animate_equation_overlay(
                 frame,
                 t,

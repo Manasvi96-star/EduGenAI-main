@@ -29,7 +29,8 @@ HF_API_TOKEN = os.getenv("HF_API_TOKEN", "")
 POLLINATIONS_API_KEY = os.getenv("POLLINATIONS_API_KEY", "")
 PIXAZO_API_KEY = os.getenv("PIXAZO_API_KEY", "")
 PIXAZO_MODEL = os.getenv("PIXAZO_MODEL", "ltx-2-5-pro")
-VIDEO_PROVIDER = os.getenv("VIDEO_PROVIDER", "pixazo").lower().strip()
+VEO_MODEL = os.getenv("VEO_MODEL", "veo-2.0-generate-001")
+VIDEO_PROVIDER = os.getenv("VIDEO_PROVIDER", "veo").lower().strip()
 
 # ── Database & Cache ─────────────────────────────────────────
 _sqlite_path = str(MODELS_DIR / "edugenai.db").replace("\\", "/")

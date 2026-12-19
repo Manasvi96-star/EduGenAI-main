@@ -46,8 +46,8 @@ _GEMINI_MODELS = [
 
 
 def _sync_groq_call(messages: list, max_tokens: int, temperature: float, is_json: bool) -> str:
-    """Synchronous Groq call executed in a thread pool for Windows stability."""
-    client = Groq(api_key=GROQ_API_KEY)
+    """Synchronous Groq call executed in a thread pool for Windows stability (0 retries so 429 falls back instantly)."""
+    client = Groq(api_key=GROQ_API_KEY, max_retries=0)
     last_err = None
     kwargs = {
         "max_tokens": max(max_tokens, 4000),
@@ -245,10 +245,70 @@ _LEVEL_INSTRUCTIONS = {
 }
 
 _LEVEL_SCENE_COUNTS = {
-    "basic":    {"count": 3,  "min_secs": 25,  "words": "16-25"},
-    "beginner": {"count": 4,  "min_secs": 36,  "words": "22-32"},
-    "advanced": {"count": 5,  "min_secs": 50,  "words": "30-45"},
+    "basic":    {"count": 5,  "min_secs": 85,  "words": "22-30"},
+    "beginner": {"count": 6,  "min_secs": 110, "words": "26-38"},
+    "advanced": {"count": 7,  "min_secs": 125, "words": "32-45"},
 }
+
+_PROCESS_FLOWS = {
+    "newton": (
+        "MANDATORY PROCESS STORYBOARD — Newton's Laws of Motion. "
+        "Each scene continues the previous clip like one lesson:\n"
+        "1) Hook: everyday motion (ball rolling, a parked car) — why we need laws of motion.\n"
+        "2) First Law (Inertia): an object stays at rest or uniform motion unless a net force acts.\n"
+        "3) Second Law (F = m a): a push changes speed; larger force or smaller mass means more acceleration.\n"
+        "4) Third Law (action-reaction): every push produces an equal opposite push (rocket, walking).\n"
+        "5) How the three laws work together in one example (a car starting, moving, then braking).\n"
+        "6) Summary: three connected laws that describe all mechanical motion.\n"
+        "scene_visual_type must be 'manim' for every scene. image_keywords=[]."
+    ),
+    "blockchain": (
+        "MANDATORY PROCESS STORYBOARD — How Blockchain Works. "
+        "Each scene is the next step of the same pipeline:\n"
+        "1) Problem: a central bank or middleman can fail or cheat.\n"
+        "2) Peer-to-peer network: many computers (nodes) share the same ledger.\n"
+        "3) Blocks + hashing: transactions are packed into a block and sealed with SHA-256; each block points to the previous hash.\n"
+        "4) Mining / consensus: nodes compete to find a valid nonce so everyone agrees on the next block.\n"
+        "5) Smart contracts: code that runs automatically when conditions are met.\n"
+        "6) Result: an immutable chain anyone can verify without a central authority.\n"
+        "scene_visual_type must be 'manim' for every scene. image_keywords=[]."
+    ),
+    "dna": (
+        "MANDATORY PROCESS STORYBOARD — DNA Replication. "
+        "Each scene is the next molecular step of the same process:\n"
+        "1) Hook: DNA double helix stores the genetic instruction book.\n"
+        "2) Unwinding: helicase unzips the helix at the replication origin, forming a fork.\n"
+        "3) Priming: primase places short RNA primers so copying can start.\n"
+        "4) Copying: DNA polymerase adds complementary bases (A-T, G-C) along each template.\n"
+        "5) Two directions: leading strand is continuous; lagging strand is made as Okazaki fragments.\n"
+        "6) Result: two identical daughter helices, each with one old strand and one new strand (semi-conservative).\n"
+        "scene_visual_type must be 'manim' for every scene. image_keywords=[]."
+    ),
+    "shivaji": (
+        "MANDATORY HISTORICAL BIOGRAPHY STORYBOARD — Chhatrapati Shivaji Maharaj (1630–1680), Founder of the Maratha Empire. "
+        "CRITICAL: Absolutely DO NOT mention any modern movies, films, actors, directors, Riteish Deshmukh, or cinema production. This is an authentic 17th-century historical lesson:\n"
+        "1) Hook & Early Vision: Birth at Shivneri Fort (1630), mentorship by his mother Jijabai, and the founding vow of Hindavi Swarajya (self-rule).\n"
+        "2) Early Conquests & Guerrilla Tactics: Capture of Torna Fort at age 16; mastering Ganimi Kava (guerrilla tactics) across the rugged Sahyadri ranges.\n"
+        "3) Mountain Fortresses & Defense: Building a network of over 300 hill forts (Raigad, Pratapgad, Sinhagad) and outmaneuvering Adilshahi and Mughal generals.\n"
+        "4) Father of the Indian Navy: Building an indigenous naval fleet with impregnable sea forts (Sindhudurg, Vijaydurg) to protect the Konkan coastline.\n"
+        "5) Grand Coronation at Raigad (1674): Crowned as Chhatrapati, establishing a sovereign kingdom, the Sanskrit Rajmudra seal, and disciplined merit-based administration.\n"
+        "6) Enduring Legacy: Religious tolerance, code of conduct for women's safety, peasant welfare, and inspiring the rise of the pan-Indian Maratha Confederacy.\n"
+        "scene_visual_type must be 'image' for every scene. image_keywords must specify authentic historical terms like ['Chhatrapati Shivaji Maharaj', 'Shivneri Fort'], ['Torna Fort', 'Sahyadri mountains'], ['Raigad Fort', 'Pratapgad'], ['Maratha Navy', 'Sindhudurg Fort'], ['Rajmudra royal seal', 'Raigad coronation'], ['Shivaji Maharaj memorial', 'Maratha Empire']."
+    ),
+}
+
+
+def _process_flow_for(text: str) -> str:
+    t = (text or "").lower()
+    if any(k in t for k in ("newton", "laws of motion", "law of motion", "inertia")):
+        return _PROCESS_FLOWS["newton"]
+    if any(k in t for k in ("blockchain", "bitcoin", "distributed ledger")):
+        return _PROCESS_FLOWS["blockchain"]
+    if any(k in t for k in ("dna replication", "dna", "double helix", "polymerase")):
+        return _PROCESS_FLOWS["dna"]
+    if any(k in t for k in ("shivaji", "raja shivaji", "shivaji maharaj", "chhatrapati shivaji", "maratha")):
+        return _PROCESS_FLOWS["shivaji"]
+    return ""
 
 
 SCENE_USER_PROMPT = r"""
@@ -263,13 +323,15 @@ LEARNING MODE: {learning_mode}
 === LEVEL-SPECIFIC NARRATION DEPTH FOR THIS LESSON ===
 {level_instructions}
 
-=== REQUIRED SCENE FLOW ===
-Follow the universal 7-step pedagogical flow from the system prompt, adapted to this topic.
-Scene 1 must be the HOOK (why it matters, real-world relevance).
-Scene 2 must define the core concept simply.
-Middle scenes must show the MECHANISM step-by-step.
-Second-to-last scene must show OUTPUTS/RESULTS.
-Last scene must be SUMMARY + real-world impact.
+=== REQUIRED SCENE FLOW (AROUND 2 MINUTES TOTAL LESSON) ===
+Follow the universal multi-stage pedagogical flow, adapted to this topic:
+- Scene 1: HOOK & INTRODUCTION (e.g. for Photosynthesis: Sunlight reaches the plant, why it matters).
+- Scene 2: STEP 1 OF PROCESS (e.g. Water absorption via underground roots and xylem transport).
+- Scene 3: STEP 2 OF PROCESS (e.g. Carbon Dioxide intake from air via microscopic leaf stomata pores).
+- Scene 4: INTERNAL MECHANISM (e.g. Inside plant cell/chloroplast: light-dependent reactions & ATP energy).
+- Scene 5: OUTPUTS & RELEASE (e.g. Oxygen generated and released to Earth & atmosphere).
+- Scene 6: NOURISHMENT & IMPACT (e.g. Glucose sugar synthesized for plant food, planetary impact).
+- Final Scene (if 7 scenes): SUMMARY & TAKEAWAY (overall balanced formula and cycle completion).
 
 Return ONLY this JSON (no extra text outside JSON):
 
@@ -278,7 +340,7 @@ Return ONLY this JSON (no extra text outside JSON):
   "subject": "Subject Area",
   "learning_mode": "{learning_mode}",
   "content_type": "rich",
-  "estimated_total_duration": 90,
+  "estimated_total_duration": 120,
   "total_scenes": {scene_count},
   "scenes": [
     {{
@@ -446,11 +508,14 @@ async def generate_scenes(
         logger.info("⚡ Returning cached lesson scenes for [%s]", content[:40])
         return cached_data
 
-    formatted_research = (
-        f"\n--- BACKGROUND RESEARCH CONTEXT ---\n{research_context.strip()}\n-----------------------------------\n"
-        if research_context.strip()
-        else ""
-    )
+    process_flow = _process_flow_for(content)
+    formatted_research = ""
+    if research_context.strip():
+        formatted_research += (
+            f"\n--- BACKGROUND RESEARCH CONTEXT ---\n{research_context.strip()}\n-----------------------------------\n"
+        )
+    if process_flow:
+        formatted_research += f"\n--- REQUIRED PROCESS CLIP SEQUENCE ---\n{process_flow}\n-----------------------------------\n"
 
     level_cfg = _LEVEL_SCENE_COUNTS.get(mode, _LEVEL_SCENE_COUNTS["beginner"])
     level_instr = _LEVEL_INSTRUCTIONS.get(mode, _LEVEL_INSTRUCTIONS["beginner"])
@@ -498,6 +563,7 @@ async def generate_scenes(
     ):
 
         scene["scene_id"] = i + 1
+        scene["scene_number"] = i + 1
 
         scene.setdefault(
             "title",

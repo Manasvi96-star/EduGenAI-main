@@ -16,12 +16,21 @@ DUCKDUCKGO_URL = "https://api.duckduckgo.com/"
 
 
 async def _wiki_search(query: str) -> str | None:
-    """Search Wikipedia and return the top article title."""
+    """Search Wikipedia and return the top educational article title, filtering out films/albums."""
+    # Disambiguate historical monarch / leader queries from modern movies/films
+    lower_query = query.lower()
+    if any(k in lower_query for k in ["shivaji", "raja shivaji", "shivaji maharaj", "chhatrapati shivaji"]):
+        query = "Shivaji Maratha Empire"
+    elif any(k in lower_query for k in ["ashoka", "samrat ashoka"]):
+        query = "Ashoka Maurya Empire"
+    elif any(k in lower_query for k in ["tipu sultan", "tippu sultan"]):
+        query = "Tipu Sultan Mysore"
+
     params = {
         "action": "query",
         "list": "search",
         "srsearch": query,
-        "srlimit": 1,
+        "srlimit": 5,
         "format": "json",
     }
     try:
@@ -32,6 +41,11 @@ async def _wiki_search(query: str) -> str | None:
                 return None
             data = resp.json()
             results = data.get("query", {}).get("search", [])
+            for res in results:
+                title = res.get("title", "")
+                t_lower = title.lower()
+                if not any(tag in t_lower for tag in ["(film)", "(movie)", "(song)", "(album)", "(soundtrack)", "(tv series)"]):
+                    return title
             return results[0]["title"] if results else None
     except Exception as e:
         logger.warning(f"Wikipedia search error: {e}")

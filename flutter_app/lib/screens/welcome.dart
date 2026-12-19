@@ -54,10 +54,24 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       }
     } catch (e) {
       if (mounted) {
+        final errStr = e.toString();
+        final isDomainErr = errStr.contains('unauthorized-domain');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Google Sign-In failed: $e'),
-            backgroundColor: Colors.redAccent,
+            content: Text(
+              isDomainErr
+                  ? 'Use http://localhost:5000 or click "Explore as Guest" below.'
+                  : 'Google Sign-In failed: $e',
+            ),
+            backgroundColor: isDomainErr ? const Color(0xFFD97706) : Colors.redAccent,
+            action: isDomainErr
+                ? SnackBarAction(
+                    label: 'Guest Login',
+                    textColor: Colors.white,
+                    onPressed: () => Navigator.pushReplacementNamed(context, '/'),
+                  )
+                : null,
+            duration: const Duration(seconds: 8),
           ),
         );
       }

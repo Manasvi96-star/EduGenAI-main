@@ -47,6 +47,15 @@ async def search_wikipedia_topic(query: str, limit: int = 5) -> list[dict]:
     search_term = re.sub(r"[^\w\s\-]", " ", clean_query).strip()
     search_term = " ".join(search_term.split()[:8])
 
+    # Disambiguate historical monarch / leader queries from modern movies/films
+    lower_term = search_term.lower()
+    if any(k in lower_term for k in ["shivaji", "raja shivaji", "shivaji maharaj", "chhatrapati shivaji"]):
+        search_term = "Shivaji Maratha Empire"
+    elif any(k in lower_term for k in ["ashoka", "samrat ashoka"]):
+        search_term = "Ashoka Maurya Empire"
+    elif any(k in lower_term for k in ["tipu sultan", "tippu sultan"]):
+        search_term = "Tipu Sultan Mysore"
+
     params = {"q": search_term, "limit": limit}
 
     try:
@@ -132,7 +141,7 @@ async def research_topic(topic_or_text: str) -> dict:
     logger.info("📚 Researching topic on Wikipedia: '%s'", search_query)
 
     # 1. Search Wikipedia
-    candidates = await search_wikipedia_topic(search_query, limit=3)
+    candidates = await search_wikipedia_topic(search_query, limit=5)
     if not candidates:
         # Try raw topic directly as page title
         summary_data = await get_wikipedia_summary(search_query)
@@ -141,19 +150,22 @@ async def research_topic(topic_or_text: str) -> dict:
         logger.info("No Wikipedia article found for '%s'. Continuing with Groq general knowledge.", search_query)
         return {"was_found": False, "research_context": "", "sources": []}
 
-    # 2. Get top candidate summary
-    top_candidate = candidates[0]
-    title_to_fetch = top_candidate.get("key") or top_candidate.get("title")
-    summary_data = await get_wikipedia_summary(title_to_fetch)
+    # Prioritize authentic historical/scientific articles over modern films/songs/media
+    def _is_media_junk(cand: dict) -> bool:
+        t = (cand.get("title") or "").lower()
+        d = (cand.get("description") or "").lower()
+        media_tags = ("(film)", "(movie)", "(song)", "(album)", "(soundtrack)", "(tv series)", "(video game)", "film by", "directed by")
+        return any(tag in t or tag in d for tag in media_tags)
 
-    if not summary_data or not summary_data.get("extract"):
-        # Try second candidate if available
-        if len(candidates) > 1:
-            second_title = candidates[1].get("key") or candidates[1].get("title")
-            summary_data = await get_wikipedia_summary(second_title)
+    valid_candidates = [c for c in candidates if not _is_media_junk(c)]
+    target_candidates = valid_candidates if valid_candidates else candidates
 
-    if summary_data and summary_data.get("extract"):
-        return _build_research_result(summary_data)
+    summary_data = None
+    for cand in target_candidates[:2]:
+        title_to_fetch = cand.get("key") or cand.get("title")
+        summary_data = await get_wikipedia_summary(title_to_fetch)
+        if summary_data and summary_data.get("extract"):
+            return _build_research_result(summary_data)
 
     logger.info("Wikipedia summary was empty. Falling back to Groq knowledge.")
     return {"was_found": False, "research_context": "", "sources": []}

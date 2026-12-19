@@ -237,13 +237,20 @@ async def translate_scenes(scenes: dict, target_lang: str) -> dict:
 
         translated_results = []
 
-        # 1. Attempt batch translation via GoogleTranslator
+        # 1. Attempt single joined translation via GoogleTranslator (1 HTTP request, fast & no rate-limit)
         try:
-            await asyncio.sleep(0.3)  # rate-limit protection (Google: 5 req/sec)
+            separator = "\n###\n"
+            combined_text = separator.join(texts_to_translate)
             translator = GoogleTranslator(source=src, target=tgt)
-            batch_res = translator.translate_batch(texts_to_translate)
-            if batch_res and len(batch_res) == len(texts_to_translate) and not any(_is_error_response(r or "") for r in batch_res):
-                translated_results = [r or "" for r in batch_res]
+            combined_res = translator.translate(combined_text)
+            if combined_res and not _is_error_response(combined_res):
+                parts = [p.strip() for p in combined_res.split("###")]
+                if len(parts) == len(texts_to_translate):
+                    translated_results = parts
+            if not translated_results:
+                batch_res = translator.translate_batch(texts_to_translate)
+                if batch_res and len(batch_res) == len(texts_to_translate) and not any(_is_error_response(r or "") for r in batch_res):
+                    translated_results = [r or "" for r in batch_res]
         except Exception as e:
             logger.warning("Batch Google translation error: %s", e)
 
